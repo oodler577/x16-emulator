@@ -26,7 +26,7 @@ def main():
         probe=subprocess.run([str(emulator), "-rom", str(rom), "-version"],
                              cwd=emulator.parent, env=child_env, capture_output=True,
                              text=True, encoding="latin1", timeout=15)
-        if probe.returncode or "X16" not in probe.stdout:
+        if probe.returncode or "### Release " not in probe.stdout:
             raise RuntimeError(f"Packaged emulator startup failed (0x{probe.returncode & 0xffffffff:08x}): "
                                f"{probe.stdout}{probe.stderr}")
     with Fixture() as server:
