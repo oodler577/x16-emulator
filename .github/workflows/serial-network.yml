@@ -167,12 +167,12 @@ jobs:
           tar -czf release-assets/x16emu-serial-network-linux-x86_64.tar.gz -C downloads/linux .
           (cd downloads/windows && zip -qr ../../release-assets/x16emu-serial-network-windows-x86_64.zip .)
           (cd release-assets && sha256sum *.tar.gz *.zip > SHA256SUMS)
-      - name: Publish prerelease
+      - name: Publish overlay release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --prerelease \
-            --title "Serial/network emulator preview ${RELEASE_TAG#serial-network-v}" \
+          gh release create "$RELEASE_TAG" --verify-tag --latest \
+            --title "X16 serial/network emulator overlay ${RELEASE_TAG#serial-network-v}" \
             --notes-file packaging/RELEASE-NOTES.md release-assets/*

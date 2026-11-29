@@ -199,4 +199,4 @@ This independently implemented bridge does not bundle their firmware or ROMTERM.
 To update the upstream base, fetch `upstream`, fast-forward `master` to
 `upstream/master`, push `master`, then merge it into `serial-network` and rerun
 both native CI jobs. Feature commits belong only on `serial-network`. Publish a
-`serial-network-v*` tag to build, test and release Windows/Linux prerelease assets.
+`serial-network-v*` tag to build, test and release Windows/Linux release assets.

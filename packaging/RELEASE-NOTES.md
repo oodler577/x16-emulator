@@ -1,29 +1,19 @@
-Serial/network preview 0.2.0 for **Windows x86-64 and Linux x86-64**.
+This release updates the Commander X16 serial/network emulator overlay for **Windows x64 and Linux x86-64**. It uses the R49 ROM, which you supply separately.
 
-Includes the **X16NET Gopher demo** (`x16net-gopher.prg`) and its matching
-**x16net.bin**. Add your compatible `rom.bin`, then run `start-gopher.bat` on
-Windows or `sh start-gopher.sh` on Linux. The ROM is not bundled.
+### What changed
 
-This update adds Telnet negotiation, verified TLS and SSH connections, AT&G
-HTTP/HTTPS/FTP/Gopher downloads, guarded +++ escape and connection status,
-incoming TCP calls, framed UDP as a documented emulator extension, and second
-UART attachment to host COM/tty devices or a TCP serial bridge.
+- Restored optimized builds on both platforms. The emulator now defers idle UART work and avoids taking the network mutex just to check connection state or transmit capacity.
+- With `-serialcard` omitted, the emulator skips the serial update, interrupt, and expansion I/O function calls. Ordinary launches create no serial worker. Both `-serial2` and `-serial2-device` require an explicit `-serialcard`, in either argument order.
+- The Windows ZIP now includes SDL3 when the bundled SDL2 compatibility library needs it. The full ZIP runs without MSYS2 on PATH.
 
-**Wi-Fi configuration is explicitly a MOCK. All networking uses the host bridge.**
-No radio configuration or Wi-Fi credentials are required or saved.
+### Install and run
 
-Extract the entire Windows ZIP: it includes recursive runtime DLL dependencies,
-a TLS CA bundle and third-party license files. Linux targets Ubuntu 24.04 with
-SDL2, libcurl and libssh2. See README-FIRST.txt and SERIAL-NETWORK.md.
+On Windows, extract the entire ZIP over a copy of a clean R49 installation and keep its `rom.bin`. Keep the bundled DLLs and `curl-ca-bundle.crt` beside `x16emu.exe`. On Linux, extract the tarball into its own directory and add the R49 `rom.bin`. See `README-FIRST.txt` for Linux runtime packages.
 
-Native Windows/Linux protocol tests, full CPU-to-TCP tests and the bundled
-Prog8 Gopher protocol test must pass before publication. Linux also tests a
-serial PTY and undefined-behavior sanitization. Actual Windows COM hardware and
-the physical X16 card still need manual verification. This host implementation
-is not an ESP32 firmware image or a claim of complete firmware parity; documented
-limits include one active connection, bounded downloads and volatile settings.
+For ordinary gameplay, start the emulator without `-serialcard`. In X16 For All Time, explicitly uncheck **Serial Card** for that launch. For networking, pass `-serialcard` or use the supplied network launch script. The ZIP and tarball also include the Gopher demo, the matching `x16net.bin`, and the Gopher launch scripts.
 
-[Setup, commands and examples](https://github.com/oodler577/x16-emulator/wiki)
+### Verification
 
-Credit: Bo Zimmerman's Zimodem; David Murray's ROMTERM; and
-[TexElec's Commander X16 Serial & ESP32 Network Card](https://texelec.com/product/commander-x16-serial-network-card/).
+Native Windows and Linux CI cover UART timing and flow control, modem protocols, byte-for-byte TCP echo, and the bundled Gopher demo. The Windows test also launches the extracted ZIP with MSYS2 off PATH. In repeated Linux VM runs of Rail Gunner and Christmas Pinball, we observed no gameplay slowdown with the card off against an equivalent upstream build. Gameplay frame pacing on a native Windows desktop was not measured.
+
+[Setup and troubleshooting](https://github.com/oodler577/x16-emulator/wiki) · [Changes since 0.2.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.2.0...serial-network-v0.2.1)
