@@ -29,6 +29,11 @@ def main():
         if probe.returncode or "### Release " not in probe.stdout:
             raise RuntimeError(f"Packaged emulator startup failed (0x{probe.returncode & 0xffffffff:08x}): "
                                f"{probe.stdout}{probe.stderr}")
+    for option, target in [("-serial2", "127.0.0.1:1"), ("-serial2-device", "COM99999")]:
+        rejected=subprocess.run([str(emulator), option, target], env=child_env,
+                                capture_output=True, text=True, timeout=10)
+        if rejected.returncode != 1 or f"{option} requires -serialcard" not in rejected.stderr:
+            raise RuntimeError(f"{option} must be rejected without -serialcard: {rejected}")
     with Fixture() as server:
         image=Path(args.guest).read_bytes()
         if image.count(b":00000") != 1: raise RuntimeError("guest endpoint marker is missing/ambiguous")

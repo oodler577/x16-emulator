@@ -31,7 +31,8 @@ static unsigned download_column;
 static unsigned char telnet_queue[512];
 static unsigned telnet_head, telnet_count;
 static char serial_target[256];
-static bool enabled, streaming, dialing, quiet, echo_on, numeric, hardware_flow;
+bool netcard_enabled;
+static bool streaming, dialing, quiet, echo_on, numeric, hardware_flow;
 static unsigned base_address, eol_mode, hangup_mode, command_length;
 static unsigned long modem_baud=115200;
 static bool command_overflow;
@@ -84,15 +85,15 @@ bool netcard_enable(uint16_t address) {
         return false;
     if (!network) network=net_socket_create();
     if (!network) return false;
-    enabled=true; base_address=address;
+    netcard_enabled=true; base_address=address;
     netcard_reset();
     return true;
 }
 bool netcard_matches(uint16_t address) {
-    return enabled && (address & 0xfff0) == base_address;
+    return netcard_enabled && (address & 0xfff0) == base_address;
 }
 void netcard_reset(void) {
-    if (!enabled) return;
+    if (!netcard_enabled) return;
     memset(uarts,0,sizeof(uarts));
     uarts[0].dll=uarts[1].dll=8;
     uarts[0].thre_irq=uarts[1].thre_irq=true;
@@ -103,7 +104,7 @@ void netcard_reset(void) {
     modem_reset();
 }
 void netcard_close(void) {
-    enabled=false;
+    netcard_enabled=false;
     net_socket_destroy(network); network=NULL;
     net_socket_destroy(serial_peer); serial_peer=NULL; serial_target[0]=0;
 }
@@ -166,7 +167,7 @@ static unsigned interrupt_id(uart_state *u) {
     return 1;
 }
 bool netcard_irq(void) {
-    return enabled && (!(interrupt_id(&uarts[0]) & 1) || !(interrupt_id(&uarts[1]) & 1));
+    return netcard_enabled && (!(interrupt_id(&uarts[0]) & 1) || !(interrupt_id(&uarts[1]) & 1));
 }
 uint8_t netcard_read(uint8_t reg,bool debug) {
     uart_state *u=&uarts[(reg >> 3) & 1];
@@ -568,7 +569,7 @@ static int modem_output(void) {
     return telnet_mode ? telnet_read() : net_socket_read(network);
 }
 void netcard_step(unsigned mhz,uint32_t clocks) {
-    if (!enabled) return;
+    if (!netcard_enabled) return;
     uint64_t normalized=mhz && mhz!=8 ? (uint64_t)clocks*8/mhz : clocks;
     silence_clock+=normalized;
     if (untouched) {
@@ -686,7 +687,7 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
 
 bool netcard_attach_serial(const char *endpoint) {
     char host[256],port[6];
-    if (!split_endpoint(endpoint,host,sizeof(host),port)) return false;
+    if (!netcard_enabled || !split_endpoint(endpoint,host,sizeof(host),port)) return false;
     if (!serial_peer) serial_peer=net_socket_create();
     if (!serial_peer) return false;
     wake_uarts();
@@ -695,7 +696,7 @@ bool netcard_attach_serial(const char *endpoint) {
 }
 
 bool netcard_attach_device(const char *path) {
-    if (!path || !*path) return false;
+    if (!netcard_enabled || !path || !*path) return false;
     if (!serial_peer) serial_peer=net_socket_create();
     if (!serial_peer) return false;
     wake_uarts();

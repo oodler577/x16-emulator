@@ -621,6 +621,10 @@ main(int argc, char **argv)
 	bool hostfs_set = false;
 
 	const char *audio_dev_name = NULL;
+	bool serialcard_requested = false;
+	uint16_t serialcard_address = 0x9fe0;
+	const char *serial2_target = NULL;
+	bool serial2_is_device = false;
 
 	run_after_load = false;
 
@@ -687,33 +691,35 @@ main(int argc, char **argv)
 			argc--;
 			argv++;
 		} else if (!strcmp(argv[0], "-serialcard")) {
-            argc--; argv++;
-            unsigned long address=0x9fe0;
-            if (argc && argv[0][0] != '-') {
-                char *end;
-                address=strtoul(argv[0], &end, 16);
-                if (*end || address > 0xffff) {
-                    fprintf(stderr,"Invalid -serialcard address\n"); return 1;
-                }
-                argc--; argv++;
-            }
-            if (!netcard_enable((uint16_t)address)) {
-                fprintf(stderr,"Cannot enable serial card: use an available 16-byte I/O slot ($9F60-$9FF0 except $9FB0), on a native build.\n");
-                return 1;
-            }
-        } else if (!strcmp(argv[0], "-serial2-device")) {
-            argc--; argv++;
-            if (!argc || !netcard_attach_device(argv[0])) {
-                fprintf(stderr,"-serial2-device requires a COM or tty device path\n"); return 1;
-            }
-            argc--; argv++;
-        } else if (!strcmp(argv[0], "-serial2")) {
-            argc--; argv++;
-            if (!argc || !netcard_attach_serial(argv[0])) {
-                fprintf(stderr,"-serial2 requires a host:port TCP serial bridge\n"); return 1;
-            }
-            argc--; argv++;
-        } else if (!strcmp(argv[0], "-midicard")) {
+			argc--;
+			argv++;
+			serialcard_requested = true;
+			serialcard_address = 0x9fe0;
+			if (argc && argv[0][0] != '-') {
+				char *end;
+				unsigned long address = strtoul(argv[0], &end, 16);
+				if (end == argv[0] || *end || address > 0xffff) {
+					fprintf(stderr, "Invalid -serialcard address\n");
+					return 1;
+				}
+				serialcard_address = (uint16_t)address;
+				argc--;
+				argv++;
+			}
+		} else if (!strcmp(argv[0], "-serial2-device") || !strcmp(argv[0], "-serial2")) {
+			serial2_is_device = !strcmp(argv[0], "-serial2-device");
+			argc--;
+			argv++;
+			if (!argc || !argv[0][0] || argv[0][0] == '-') {
+				fprintf(stderr, "%s requires %s\n",
+				        serial2_is_device ? "-serial2-device" : "-serial2",
+				        serial2_is_device ? "a COM or tty device path" : "a host:port TCP serial bridge");
+				return 1;
+			}
+			serial2_target = argv[0];
+			argc--;
+			argv++;
+		} else if (!strcmp(argv[0], "-midicard")) {
 #ifndef HAS_FLUIDSYNTH
 			no_fluidsynth_warning();
 #endif
@@ -1183,6 +1189,15 @@ main(int argc, char **argv)
 		}
 	}
 
+	if (serial2_target && !serialcard_requested) {
+		fprintf(stderr, "%s requires -serialcard\n", serial2_is_device ? "-serial2-device" : "-serial2");
+		return 1;
+	}
+	if (serialcard_requested && has_midi_card && serialcard_address == midi_card_addr) {
+		fprintf(stderr, "Serial and MIDI cards cannot share the same I/O slot\n");
+		return 1;
+	}
+
 	if (is_gen2) {
 		num_banks = NUM_MAX_BANKS;
 		num_ram_banks = NUM_MAX_RAM_BANKS;
@@ -1220,10 +1235,6 @@ main(int argc, char **argv)
 #endif
 	}
 
-    if (has_midi_card && netcard_matches(midi_card_addr)) {
-        fprintf(stderr,"Serial and MIDI cards cannot share the same I/O slot\n");
-        netcard_close(); return 1;
-    }
 	if (sf2_path && has_midi_card) {
 		if (midi_card_addr < 0x9f60) {
 			fprintf(stderr, "Warning: Serial MIDI card address must be in the range of 9F60-9FF0\n");
@@ -1277,6 +1288,19 @@ main(int argc, char **argv)
 	if (run_test) {
 		paste_text = paste_text_data;
 		snprintf(paste_text, sizeof(paste_text_data), "TEST %d\r", test_number);
+	}
+
+	if (serialcard_requested && !netcard_enable(serialcard_address)) {
+		fprintf(stderr, "Cannot enable serial card: use an available 16-byte I/O slot ($9F60-$9FF0 except $9FB0), on a native build.\n");
+		return 1;
+	}
+	if (serial2_target) {
+		bool attached = serial2_is_device ? netcard_attach_device(serial2_target) : netcard_attach_serial(serial2_target);
+		if (!attached) {
+			fprintf(stderr, "Cannot configure %s\n", serial2_is_device ? "-serial2-device" : "-serial2");
+			netcard_close();
+			return 1;
+		}
 	}
 
 #ifdef SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR
@@ -1777,7 +1801,9 @@ emulator_loop(void *param)
 		}
 
 		midi_serial_step(clocks);
-		netcard_step(MHZ, clocks);
+		if (netcard_enabled) {
+			netcard_step(MHZ, clocks);
+		}
 
 		if (!headless && new_frame) {
 			if (nvram_dirty && nvram_path) {
@@ -1807,7 +1833,7 @@ emulator_loop(void *param)
 			audio_render();
 		}
 
-		if (video_get_irq_out() || via1_irq() || (has_via2 && via2_irq()) || (ym2151_irq_support && YM_irq()) || (has_midi_card && midi_serial_irq()) || netcard_irq()) {
+		if (video_get_irq_out() || via1_irq() || (has_via2 && via2_irq()) || (ym2151_irq_support && YM_irq()) || (has_midi_card && midi_serial_irq()) || (netcard_enabled && netcard_irq())) {
 //			printf("IRQ!\n");
 			irq6502();
 		}

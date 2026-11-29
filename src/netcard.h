@@ -3,6 +3,8 @@
 #define X16_NETCARD_H
 #include <stdint.h>
 #include <stdbool.h>
+// Set by netcard_enable() and cleared by netcard_close().
+extern bool netcard_enabled;
 bool netcard_enable(uint16_t address);
 bool netcard_matches(uint16_t address);
 bool netcard_attach_device(const char *path);

@@ -141,7 +141,7 @@ send into a connected UDP socket. UART flow control cannot make UDP reliable.
 
 ## Second UART
 
-Port B can connect to either a host serial device or a TCP serial bridge:
+With `-serialcard`, port B can connect to either a host serial device or a TCP serial bridge:
 
 ```text
 x16emu.exe -rom rom.bin -serialcard -serial2-device COM3
