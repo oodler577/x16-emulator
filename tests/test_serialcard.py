@@ -133,6 +133,27 @@ class SerialCardTests(unittest.TestCase):
         self.assertTrue(self.c.read(13)&0x20); self.assertFalse(self.c.read(13)&0x40)
         self.c.step(1000)
         self.assertEqual(self.c.read(8),42); self.assertTrue(self.c.read(13)&0x40)
+    def test_idle_status_and_new_divisor_take_effect(self):
+        self.c.step(100_000)
+        self.assertEqual(self.c.read(6, True), 0x33)
+        self.assertEqual(self.c.read(6), 0x33)
+        self.assertEqual(self.c.read(6), 0x30)
+        self.assertFalse(self.c.lib.netcard_irq())
+
+        self.c.init(1)
+        self.c.write(12, 0x10)
+        self.c.step(100_000)
+        self.c.write(11, 0x83)
+        self.c.write(8, 16)
+        self.c.write(11, 3)
+        self.c.write(8, 42)
+        # 8 MHz, divisor 16, 8N1: a character takes 1389 clocks.
+        self.c.step(1388)
+        self.assertFalse(self.c.read(13) & 1)
+        self.c.step(1)
+        self.assertTrue(self.c.read(13) & 1)
+        self.assertEqual(self.c.read(8), 42)
+
     def test_both_loopbacks_all_byte_values(self):
         for port in (0,1):
             self.c.init(port); b=port*8; self.c.write(b+4,0x10)

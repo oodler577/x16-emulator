@@ -12,7 +12,8 @@ typedef struct {
     uint8_t dll, dlm, ier, fcr, lcr, mcr, scratch, errors, delta, msr;
     uint8_t rx[16], tx[16], shift;
     unsigned rx_head, rx_count, tx_head, tx_count;
-    uint64_t rx_clock, tx_clock, rx_idle;
+    uint64_t rx_clock, tx_clock, rx_idle, period;
+    unsigned period_mhz;
     bool shifting, thre_irq;
 } uart_state;
 static uart_state uarts[2];
@@ -115,11 +116,12 @@ static void update_msr(unsigned port) {
     if (u->mcr & 0x10) {
         value=((u->mcr & 2) ? 0x10 : 0) | ((u->mcr & 1) ? 0x20 : 0) |
               ((u->mcr & 4) ? 0x40 : 0) | ((u->mcr & 8) ? 0x80 : 0);
+    } else if (port) {
+        value=(uint8_t)net_socket_modem_lines(serial_peer);
     } else {
-        value=(cts(port) ? 0x10 : 0) | (port ? 0 : 0x20) |
-              ((!port && (streaming || escaped)) || (port && serial_peer && net_socket_state(serial_peer)==NET_CONNECTED) ? 0x80 : 0) | ((!port && incoming) ? 0x40 : 0);
+        value=(cts(0) ? 0x10 : 0) | 0x20 |
+              ((streaming || escaped) ? 0x80 : 0) | (incoming ? 0x40 : 0);
     }
-    if (port && !(u->mcr&0x10)) value=(uint8_t)net_socket_modem_lines(serial_peer);
     uint8_t changed=u->msr ^ value;
     if (changed & 0x10) u->delta |= 1;
     if (changed & 0x20) u->delta |= 2;
@@ -127,12 +129,15 @@ static void update_msr(unsigned port) {
     if (changed & 0x80) u->delta |= 8;
     u->msr=value;
 }
-static uint64_t character_clocks(const uart_state *u,unsigned mhz) {
+static uint64_t character_clocks(uart_state *u,unsigned mhz) {
+    if (u->period && u->period_mhz==mhz) return u->period;
     unsigned divisor=(unsigned)u->dll | (unsigned)u->dlm << 8;
     if (!divisor) divisor=65536;
     unsigned bits=1+5+(u->lcr & 3)+((u->lcr & 8) ? 1 : 0)+((u->lcr & 4) ? 2 : 1);
     uint64_t clocks=((uint64_t)mhz*1000000*16*divisor*bits+14745600-1)/14745600;
-    return clocks ? clocks : 1;
+    u->period_mhz=mhz;
+    u->period=clocks ? clocks : 1;
+    return u->period;
 }
 static void receive(uart_state *u,uint8_t value) {
     if (u->rx_count < fifo_size(u)) {
@@ -255,7 +260,7 @@ static bool start_dial(const char *text) {
 }
 static void restart_listener(void) {
     if (!listening || !listener_port) return;
-    char port[6]; snprintf(port,sizeof(port),"%u",listener_port);
+    char port[sizeof("4294967295")]; snprintf(port,sizeof(port),"%u",listener_port);
     const char *bind_host=getenv("X16_SERIAL_BIND");
     net_socket_open(network,bind_host && *bind_host ? bind_host : "127.0.0.1",port,NET_LISTEN,NULL,NULL);
 }
@@ -490,6 +495,7 @@ void netcard_write(uint8_t reg,uint8_t value) {
     unsigned offset=reg & 7;
     if ((u->lcr & 0x80) && offset < 2) {
         if (offset) u->dlm=value; else u->dll=value;
+        u->period=0;
         return;
     }
     switch (offset) {
@@ -509,7 +515,7 @@ void netcard_write(uint8_t reg,uint8_t value) {
         if (value & 4) { u->tx_count=u->tx_head=0; u->thre_irq=true; }
         u->fcr=value & 0xc9;
         break;
-    case 3: u->lcr=value; break;
+    case 3: u->lcr=value; u->period=0; break;
     case 4: {
         uint8_t previous=u->mcr;
         u->mcr=value & 0x3f;
@@ -551,7 +557,7 @@ static int modem_output(void) {
 }
 void netcard_step(unsigned mhz,uint32_t clocks) {
     if (!enabled) return;
-    uint64_t normalized=mhz ? (uint64_t)clocks*8/mhz : clocks;
+    uint64_t normalized=mhz && mhz!=8 ? (uint64_t)clocks*8/mhz : clocks;
     silence_clock+=normalized;
     if (escape_count) {
         escape_clock+=normalized;
@@ -565,7 +571,8 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
         if (!net_socket_write(network,telnet_queue[telnet_head])) break;
         telnet_head=(telnet_head+1)%sizeof(telnet_queue); telnet_count--;
     }
-    int socket_state=net_socket_state(network);
+    bool modem_active=listening || dialing || downloading || streaming || escaped || incoming;
+    int socket_state=modem_active ? net_socket_state(network) : NET_IDLE;
     if (listen_pending && (socket_state==NET_LISTENING || socket_state==NET_CONNECTED)) {
         listen_pending=false; result(RESULT_OK);
     } else if (listen_pending && socket_state==NET_FAILED) {
@@ -596,6 +603,15 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
     for (unsigned port=0; port<2; port++) {
         uart_state *u=&uarts[port];
         uint64_t period=character_clocks(u,mhz);
+        bool loopback=(u->mcr & 0x10)!=0;
+        bool peer_active=port ? serial_peer!=NULL : modem_active || response_count!=0;
+        if (!peer_active && !u->rx_count && !u->tx_count && !u->shifting) {
+            // Keep the receiver's character phase for the next transfer.
+            if (!loopback && (peer_clock[port]+=clocks)>=period) peer_clock[port]%=period;
+            // A quiet UART still latches modem-line changes (e.g. after reset).
+            if (!port && !loopback && u->msr!=0x30) update_msr(0);
+            continue;
+        }
         if (u->rx_count) {
             u->rx_clock+=clocks;
             if (u->rx_clock >= period) {
@@ -623,7 +639,7 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
             net_socket_serial_config(serial_peer,divisor ? 921600/divisor : 14,u->lcr,
                 (u->mcr&~2u)|(rts(u)?2:0));
         }
-        if (!(u->mcr & 0x10)) {
+        if (!loopback) {
             // Peer clock is represented by one character interval per transfer.
             // AFE + RTS can hold data at the modem instead of overrunning FIFO.
             peer_clock[port]+=clocks;

@@ -1,7 +1,7 @@
 name: Serial Network
 on:
   push:
-    branches: [serial-network]
+    branches: [serial-network, serial-network-draft/**]
     tags: [serial-network-v*]
   pull_request:
     paths:
@@ -30,7 +30,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake libsdl2-dev zlib1g-dev 64tass libcurl4-openssl-dev libssh2-1-dev python3-paramiko openssl
       - name: Build emulator and test library
         run: |
-          cmake -S . -B build -DENABLE_FLUIDSYNTH=OFF -DENABLE_TRACE=OFF -DENABLE_LTO=OFF -DBUILD_SERIALCARD_TESTS=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_FLUIDSYNTH=OFF -DENABLE_TRACE=OFF -DENABLE_LTO=OFF -DBUILD_SERIALCARD_TESTS=ON
           cmake --build build --parallel 4
       - name: UART and loopback TCP tests
         run: |
@@ -99,7 +99,7 @@ jobs:
             mingw-w64-ucrt-x86_64-openssl
       - name: Build emulator and test DLL
         run: |
-          cmake -S . -B build -G Ninja -DENABLE_FLUIDSYNTH=OFF -DENABLE_TRACE=OFF -DENABLE_LTO=OFF -DBUILD_SERIALCARD_TESTS=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_FLUIDSYNTH=OFF -DENABLE_TRACE=OFF -DENABLE_LTO=OFF -DBUILD_SERIALCARD_TESTS=ON
           cmake --build build --parallel 4
       - name: Windows UART and Winsock TCP tests
         run: |

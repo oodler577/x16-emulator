@@ -42,6 +42,7 @@ typedef int socket_handle;
 #define close_socket close
 #endif
 #include <SDL.h>
+#include <stdatomic.h>
 #include <curl/curl.h>
 #include <libssh2.h>
 #include <stdio.h>
@@ -54,7 +55,7 @@ struct net_socket {
     SDL_Thread *thread;
     bool stop, request, established;
     unsigned generation;
-    int state;
+    atomic_int state;
     char host[2048], port[6], user[128], password[256];
     int mode;
     unsigned baud,lcr,mcr,modem_lines;
@@ -62,7 +63,8 @@ struct net_socket {
     unsigned char *download;
     size_t download_length;
     unsigned char rx[QUEUE_SIZE], tx[QUEUE_SIZE];
-    size_t rx_head, rx_count, tx_head, tx_count;
+    size_t rx_head, rx_count, tx_head;
+    atomic_size_t tx_count;
 };
 
 static bool would_block(void)
@@ -482,6 +484,8 @@ net_socket *net_socket_create(void)
     }
     net_socket *n=calloc(1,sizeof(*n));
     if (!n) goto fail;
+    atomic_init(&n->state,NET_IDLE);
+    atomic_init(&n->tx_count,0);
     n->lock=SDL_CreateMutex();
     if (!n->lock) { free(n); goto fail; }
     n->thread=SDL_CreateThread(worker,"x16-serial-tcp",n);
@@ -560,8 +564,9 @@ void net_socket_disconnect(net_socket *n)
 }
 int net_socket_state(net_socket *n)
 {
-    if (!n) return NET_IDLE;
-    SDL_LockMutex(n->lock); int v=n->state; SDL_UnlockMutex(n->lock); return v;
+    // The state can be sampled by the CPU without taking the queue mutex.
+    // Operations that also touch queues and transport data still take that mutex.
+    return n ? atomic_load_explicit(&n->state,memory_order_relaxed) : NET_IDLE;
 }
 bool net_socket_established(net_socket *n)
 {
@@ -575,8 +580,9 @@ size_t net_socket_available(net_socket *n)
 }
 size_t net_socket_space(net_socket *n)
 {
-    if (!n) return 0;
-    SDL_LockMutex(n->lock); size_t v=QUEUE_SIZE-n->tx_count; SDL_UnlockMutex(n->lock); return v;
+    // Flow-control checks need a snapshot. The enqueue operation rechecks
+    // capacity under the mutex before it changes the queue.
+    return n ? QUEUE_SIZE-atomic_load_explicit(&n->tx_count,memory_order_relaxed) : 0;
 }
 int net_socket_read(net_socket *n)
 {
