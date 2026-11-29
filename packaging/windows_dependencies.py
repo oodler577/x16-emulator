@@ -27,7 +27,12 @@ def main():
             continue
         seen.add(path.name.lower())
         imports = subprocess.check_output(['objdump', '-p', str(path)], text=True)
-        for name in re.findall(r'DLL Name:\s*(\S+)', imports):
+        dependencies = re.findall(r'DLL Name:\s*(\S+)', imports)
+        # MSYS2 can provide SDL2 through sdl2-compat. The shim loads SDL3
+        # at runtime, so that dependency is absent from its PE import table.
+        if path.name.lower() == "sdl2.dll" and b"sdl3.dll\x00" in path.read_bytes().lower():
+            dependencies.append("SDL3.dll")
+        for name in dependencies:
             key = name.lower()
             if key.startswith(('api-ms-win-', 'ext-ms-win-')) or key.removesuffix('.dll') in SYSTEM_DLLS:
                 continue
