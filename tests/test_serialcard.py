@@ -154,6 +154,20 @@ class SerialCardTests(unittest.TestCase):
         self.assertTrue(self.c.read(13) & 1)
         self.assertEqual(self.c.read(8), 42)
 
+    def test_first_receive_keeps_idle_character_phase(self):
+        self.c.step(400)
+        self.c.init()
+        self.c.write(0, ord("A"))
+        # At 8N1 the first receive slot is 295 clocks away, before TX
+        # completes. Split at that slot so the next one is at clock 990.
+        self.c.step(295)
+        self.c.step(400)
+        self.assertFalse(self.c.read(5) & 1)
+        self.c.step(294)
+        self.assertFalse(self.c.read(5) & 1)
+        self.c.step(1)
+        self.assertEqual(self.c.read(0), ord("A"))
+
     def test_both_loopbacks_all_byte_values(self):
         for port in (0,1):
             self.c.init(port); b=port*8; self.c.write(b+4,0x10)

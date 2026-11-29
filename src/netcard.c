@@ -40,6 +40,9 @@ static uint8_t responses[RESPONSE_SIZE];
 static unsigned response_head, response_count;
 static void restart_listener(void);
 static uint64_t peer_clock[2], carrier_hold;
+static bool untouched;
+static uint64_t idle_clocks, idle_period;
+static unsigned idle_mhz;
 
 static unsigned fifo_size(const uart_state *u) { return u->fcr & 1 ? 16 : 1; }
 static unsigned trigger(const uart_state *u) {
@@ -94,6 +97,8 @@ void netcard_reset(void) {
     uarts[0].dll=uarts[1].dll=8;
     uarts[0].thre_irq=uarts[1].thre_irq=true;
     response_head=response_count=0; peer_clock[0]=peer_clock[1]=0;
+    untouched=serial_peer==NULL;
+    idle_clocks=idle_period=0;
     modem_baud=115200;
     modem_reset();
 }
@@ -138,6 +143,12 @@ static uint64_t character_clocks(uart_state *u,unsigned mhz) {
     u->period_mhz=mhz;
     u->period=clocks ? clocks : 1;
     return u->period;
+}
+static void wake_uarts(void) {
+    if (!untouched) return;
+    // Both UARTs have the same reset framing until the first register write.
+    peer_clock[0]=peer_clock[1]=idle_period ? idle_clocks%idle_period : 0;
+    untouched=false;
 }
 static void receive(uart_state *u,uint8_t value) {
     if (u->rx_count < fifo_size(u)) {
@@ -490,6 +501,7 @@ static bool modem_accept(uint8_t value) {
     return true;
 }
 void netcard_write(uint8_t reg,uint8_t value) {
+    wake_uarts();
     unsigned port=(reg >> 3) & 1;
     uart_state *u=&uarts[port];
     unsigned offset=reg & 7;
@@ -559,6 +571,16 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
     if (!enabled) return;
     uint64_t normalized=mhz && mhz!=8 ? (uint64_t)clocks*8/mhz : clocks;
     silence_clock+=normalized;
+    if (untouched) {
+        if (!idle_period || idle_mhz!=mhz) {
+            if (idle_period) idle_clocks%=idle_period;
+            else update_msr(0);
+            idle_period=character_clocks(&uarts[0],mhz);
+            idle_mhz=mhz;
+        }
+        idle_clocks+=clocks;
+        return;
+    }
     if (escape_count) {
         escape_clock+=normalized;
         uint64_t guard=(uint64_t)sregs[12]*160000;
@@ -667,6 +689,7 @@ bool netcard_attach_serial(const char *endpoint) {
     if (!split_endpoint(endpoint,host,sizeof(host),port)) return false;
     if (!serial_peer) serial_peer=net_socket_create();
     if (!serial_peer) return false;
+    wake_uarts();
     snprintf(serial_target,sizeof(serial_target),"%s",endpoint);
     return net_socket_connect(serial_peer,host,port);
 }
@@ -675,5 +698,6 @@ bool netcard_attach_device(const char *path) {
     if (!path || !*path) return false;
     if (!serial_peer) serial_peer=net_socket_create();
     if (!serial_peer) return false;
+    wake_uarts();
     return net_socket_open(serial_peer,path,"0",NET_SERIAL,NULL,NULL);
 }
