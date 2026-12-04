@@ -2060,7 +2060,7 @@ uint8_t video_read(uint8_t reg, bool debugOn) {
 		case 0x1D: return 0;
 
 		case 0x1E:
-		case 0x1F: return vera_spi_read(reg & 1);
+		case 0x1F: return vera_spi_read(reg & 1, debugOn);
 	}
 	return 0;
 }

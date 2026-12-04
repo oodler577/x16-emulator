@@ -47,11 +47,11 @@ vera_spi_step(int mhz, int clocks)
 }
 
 uint8_t
-vera_spi_read(uint8_t reg)
+vera_spi_read(uint8_t reg, bool debug)
 {
 	switch (reg) {
 		case 0:
-			if (autotx && (ss || calypso_enabled) && !busy) {
+			if (!debug && autotx && (ss || calypso_enabled) && !busy) {
 				// autotx mode will automatically send $FF after each read
 				sending_byte = 0xff;
 				transfer_to_sd = ss;
