@@ -27,6 +27,8 @@ This test opens all four Calypso sockets and checks bidirectional transfer with
 the original driver. In the combined configurations it also uses the bundled
 `x16net.bin` to exchange data through TexElec while Calypso is active. The two
 providers remain usable as connections on the other card are closed.
+GEOS-X16 terminal programs can use its ASCII modem initialization (`$P0`)
+and dial using `ATDThost:port` on the TexElec path.
 
 [calypso-net]: https://codeberg.org/smrobtzz/x16-esp-fw/src/tag/9/x16/build/net.bin
 

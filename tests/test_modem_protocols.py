@@ -194,6 +194,14 @@ class Protocols(unittest.TestCase):
                 self.c.send(b'OUT'); self.assertEqual(recv_exact(peer,3),b'OUT')
                 self.c.write(4,0x26)
             self.c.command(b'ATN0'); self.c.write(4,0x27)
+    def test_geos_ascii_profile_and_unquoted_telnet_dial(self):
+        self.assertIn(b'OK', self.c.command(b'ATZ0V1X1F0Q0R1$P0I0'))
+        with Fixture() as server:
+            self.c.send(f'ATDTlocalhost:{server.port}\r'.encode())
+            self.until(b'CONNECT\r\n')
+            self.c.send(b'Hello')
+            self.assertEqual(self.c.receive(5), b'Hello')
+
     def test_second_uart_tcp_bridge(self):
         self.c.lib.netcard_attach_serial.argtypes=[ctypes.c_char_p]
         self.c.lib.netcard_attach_serial.restype=ctypes.c_bool

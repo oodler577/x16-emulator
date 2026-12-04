@@ -242,15 +242,25 @@ static bool split_endpoint(const char *text,char *host,size_t size,char *port) {
 static bool start_dial(const char *text) {
     int mode=NET_TCP;
     telnet_mode=sregs[62]!=0;
-    while (*text && *text!='"') {
-        char c=(char)toupper((unsigned char)*text++);
-        if (c=='T') telnet_mode=true;
-        else if (c=='S') mode=NET_TLS;
-        else if (c=='U') mode=NET_UDP;
-        else return false;
-    }
     char endpoint[256],host[256],port[6],user[128]="",password[256]="";
-    if (!unquote(text,endpoint,sizeof(endpoint))) return false;
+    if (strchr(text, '"')) {
+        while (*text && *text!='"') {
+            char c=(char)toupper((unsigned char)*text++);
+            if (c=='T') telnet_mode=true;
+            else if (c=='S') mode=NET_TLS;
+            else if (c=='U') mode=NET_UDP;
+            else return false;
+        }
+        if (!unquote(text,endpoint,sizeof(endpoint))) return false;
+    } else {
+        // GEOS terminal programs also dial using ATDThost:port.
+        if (toupper((unsigned char)*text) != 'T') return false;
+        telnet_mode=true;
+        ++text;
+        size_t length=strlen(text);
+        if (!length || length>=sizeof(endpoint)) return false;
+        memcpy(endpoint,text,length+1);
+    }
     char *address=endpoint;
     if (mode==NET_TLS && strchr(endpoint,'@')) {
         char *at=strrchr(endpoint,'@'); *at=0; address=at+1;
@@ -366,6 +376,14 @@ static void execute_command(void) {
                 return;
             }
             valid=false; break;
+        }
+        if (op == '$') {
+            // The host modem already uses ASCII. GEOS selects it with $P0.
+            if (toupper((unsigned char)p[0]) != 'P') { valid=false; break; }
+            ++p;
+            value=number(&p,&found);
+            valid=found && value==0;
+            continue;
         }
         if (op == 'W') {
             if (*p=='"') {
