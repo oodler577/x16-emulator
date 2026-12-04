@@ -4,6 +4,7 @@
 #include <ctype.h>
 #endif
 #include "rendertext.h"
+#include <ctype.h>
 
 #define CHARACTER_WIDTH 5
 #define CHARACTER_HEIGHT 7

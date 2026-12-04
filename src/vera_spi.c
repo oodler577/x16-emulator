@@ -5,12 +5,14 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include "sdcard.h"
+#include "calypso.h"
 
 #define SPI_CLOCK_RATE_MHZ 12.5f
 
 bool ss;
 bool busy;
 bool autotx;
+static bool transfer_to_sd;
 uint8_t sending_byte, received_byte;
 float outcounter;
 
@@ -33,7 +35,9 @@ vera_spi_step(int mhz, int clocks)
 								// 10 cycles here should be safe and won't succeed in emulation
 								// while failing on hardware.
 			busy = false;
-			if (sdcard_attached) {
+			if (!transfer_to_sd && calypso_enabled && !ss) {
+				received_byte = calypso_transfer(sending_byte);
+			} else if (transfer_to_sd && sdcard_attached) {
 				received_byte = sdcard_handle(sending_byte);
 			} else {
 				received_byte = 0xff;
@@ -47,9 +51,10 @@ vera_spi_read(uint8_t reg)
 {
 	switch (reg) {
 		case 0:
-			if (autotx && ss && !busy) {
+			if (autotx && (ss || calypso_enabled) && !busy) {
 				// autotx mode will automatically send $FF after each read
 				sending_byte = 0xff;
+				transfer_to_sd = ss;
 				busy = true;
 				outcounter = 0;
 			}
@@ -65,8 +70,9 @@ vera_spi_write(uint8_t reg, uint8_t value)
 {
 	switch (reg) {
 		case 0:
-			if (ss && !busy) {
+			if ((ss || calypso_enabled) && !busy) {
 				sending_byte = value;
+				transfer_to_sd = ss;
 				busy = true;
 				outcounter = 0;
 			}
@@ -74,6 +80,7 @@ vera_spi_write(uint8_t reg, uint8_t value)
 		case 1:
 			if (ss != (value & 1)) {
 				ss = value & 1;
+				if (calypso_enabled && ss) calypso_deselect();
 				if (ss) {
 					sdcard_select(ss);
 				}

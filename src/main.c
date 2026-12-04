@@ -6,6 +6,7 @@
 #define _XOPEN_SOURCE   600
 #define _POSIX_C_SOURCE 1
 #endif
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,6 +45,7 @@
 #include "cartridge.h"
 #include "midi.h"
 #include "netcard.h"
+#include "calypso.h"
 #include "git_rev.h"
 
 #ifdef __EMSCRIPTEN__
@@ -342,6 +344,7 @@ machine_reset()
 	reset6502(regs.is65c816);
 	midi_serial_init();
 	netcard_reset();
+	calypso_reset();
 }
 
 void
@@ -538,6 +541,7 @@ usage()
 	printf("\tSuppress warning emitted when encountering a Rockwell extension on the 65C02\n");
 	printf("-longpwron\n");
 	printf("\tSimulate a long press of the power button at system power-on.\n");
+	printf("-calypsocard\n");
 	printf("-serialcard [<address>]\n");
     printf("-serial2-device <COMx or /dev/tty...>  Attach a host serial port\n");
     printf("-serial2 <host:port>  Attach second UART to a TCP serial bridge\n");
@@ -622,6 +626,7 @@ main(int argc, char **argv)
 
 	const char *audio_dev_name = NULL;
 	bool serialcard_requested = false;
+	bool calypso_requested = false;
 	uint16_t serialcard_address = 0x9fe0;
 	const char *serial2_target = NULL;
 	bool serial2_is_device = false;
@@ -688,6 +693,10 @@ main(int argc, char **argv)
 				usage();
 			}
 			prg_path = argv[0];
+			argc--;
+			argv++;
+		} else if (!strcmp(argv[0], "-calypsocard")) {
+			calypso_requested = true;
 			argc--;
 			argv++;
 		} else if (!strcmp(argv[0], "-serialcard")) {
@@ -1303,6 +1312,12 @@ main(int argc, char **argv)
 		}
 	}
 
+	if (calypso_requested && !calypso_enable()) {
+		fprintf(stderr, "Cannot enable Calypso networking.\n");
+		netcard_close();
+		return 1;
+	}
+
 #ifdef SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR
 	// Don't disable compositing (on KDE for example)
 	// Available since SDL 2.0.8
@@ -1360,6 +1375,7 @@ main(int argc, char **argv)
 }
 
 void main_shutdown() {
+	calypso_close();
 	netcard_close();
 	if (!headless){
 		wav_recorder_shutdown();

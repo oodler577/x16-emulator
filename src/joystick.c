@@ -1,5 +1,6 @@
 #include "joystick.h"
 
+#include <string.h>
 #include <SDL.h>
 #include <stdio.h>
 

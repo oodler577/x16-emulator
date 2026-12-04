@@ -8,6 +8,8 @@ on:
       - 'src/netcard.*'
       - 'src/net_socket.*'
       - 'src/net_serial.*'
+      - 'src/calypso.*'
+      - 'src/vera_spi.*'
       - 'demos/**'
       - 'packaging/**'
       - 'src/memory.c'
@@ -50,6 +52,14 @@ jobs:
         run: |
           set -o pipefail
           python3 tests/test_emulator_serialcard.py --emulator build/x16emu --rom build/test-rom.bin | tee build/emulator-serialcard.tap
+      - name: Calypso stock driver and card coexistence
+        run: |
+          set -o pipefail
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+            https://codeberg.org/smrobtzz/x16-esp-fw/raw/commit/8c10946b08fc4a19c32df2a368584d7966307d15/x16/build/net.bin \
+            -o build/calypso-net.bin
+          python3 tests/test_emulator_calypso.py --emulator build/x16emu \
+            --rom build/test-rom.bin --net-bin build/calypso-net.bin | tee build/emulator-calypso.log
       - name: Undefined behavior sanitizer
         run: |
           cmake -S . -B build-ubsan -DENABLE_FLUIDSYNTH=OFF -DENABLE_TRACE=OFF -DENABLE_LTO=OFF -DBUILD_SERIALCARD_TESTS=ON -DCMAKE_C_FLAGS="-fsanitize=undefined -fno-sanitize-recover=all"

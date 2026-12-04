@@ -3,6 +3,33 @@
 `master` mirrors X16Community's upstream master. `serial-network` carries the
 optional serial/network card and host bridge. No upstream PR has been submitted.
 
+## Calypso networking
+
+Enable Calypso with `-calypsocard`. The same x16emu executable accepts
+`-serialcard -calypsocard` in either order. Each card keeps its own
+connections. The Calypso model provides VERA SPI, IPv4 hostname resolution and
+four outbound TCP sockets. The host supplies networking and DNS. Wi-Fi setup,
+USB, DB9 and Calypso's DOS device are outside this networking implementation.
+
+Place the [stock release-9 NET.BIN][calypso-net] on the guest disk or in the
+HostFS directory under the name your guest expects. The driver uses the
+hardware jump table and SPI from the original firmware. Applications that
+load `NET.BIN` from device 8 can use the emulator's normal drive 8.
+
+With `64tass`, the stock binary and the R49 test ROM available, run:
+
+```sh
+python3 tests/test_emulator_calypso.py --emulator build/x16emu \
+    --rom build/test-rom.bin --net-bin /path/to/NET.BIN
+```
+
+This test opens all four Calypso sockets and checks bidirectional transfer with
+the original driver. In the combined configurations it also uses the bundled
+`x16net.bin` to exchange data through TexElec while Calypso is active. The two
+providers remain usable as connections on the other card are closed.
+
+[calypso-net]: https://codeberg.org/smrobtzz/x16-esp-fw/src/tag/9/x16/build/net.bin
+
 ## Start on Windows or Linux
 
 Download the appropriate package from

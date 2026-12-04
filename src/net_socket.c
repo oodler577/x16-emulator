@@ -306,6 +306,26 @@ static int worker(void *argument)
         if (stop) break;
         if (request) {
             transfer t={n,generation,NULL,0};
+            if (mode == NET_RESOLVE_IPV4) {
+                struct addrinfo hints = {0}, *addresses = NULL;
+                hints.ai_family = AF_INET;
+                hints.ai_socktype = SOCK_STREAM;
+                int result = getaddrinfo(host, NULL, &hints, &addresses);
+                SDL_LockMutex(n->lock);
+                if (n->generation == generation && !n->stop) {
+                    if (result == 0 && addresses) {
+                        const struct sockaddr_in *address = (const struct sockaddr_in *)addresses->ai_addr;
+                        memcpy(n->rx, &address->sin_addr, 4);
+                        n->rx_count = 4;
+                        n->state = NET_CLOSED;
+                    } else {
+                        n->state = NET_FAILED;
+                    }
+                }
+                SDL_UnlockMutex(n->lock);
+                if (addresses) freeaddrinfo(addresses);
+                continue;
+            }
             if (mode==NET_DOWNLOAD) {
                 curl=curl_open(&t,host,true);
                 SDL_LockMutex(n->lock);

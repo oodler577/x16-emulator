@@ -5,7 +5,7 @@
 #include <stdbool.h>
 typedef struct net_socket net_socket;
 enum { NET_IDLE, NET_DIALING, NET_CONNECTED, NET_CLOSED, NET_FAILED, NET_LISTENING };
-enum { NET_TCP, NET_TLS, NET_SSH, NET_UDP, NET_LISTEN, NET_DOWNLOAD, NET_SERIAL };
+enum { NET_TCP, NET_TLS, NET_SSH, NET_UDP, NET_LISTEN, NET_DOWNLOAD, NET_SERIAL, NET_RESOLVE_IPV4 };
 net_socket *net_socket_create(void);
 void net_socket_destroy(net_socket *net);
 bool net_socket_connect(net_socket *net, const char *host, const char *port);

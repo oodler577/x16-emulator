@@ -182,6 +182,7 @@ set(X16_SOURCES
     src/serial.c
     src/ieee.c
     src/vera_spi.c
+    src/calypso.c
     src/audio.c
     src/vera_pcm.c
     src/vera_psg.c

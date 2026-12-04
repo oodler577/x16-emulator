@@ -1,3 +1,4 @@
+#include <string.h>
 // Commander X16 Emulator
 // Copyright (c) 2024 MooingLemur
 // All rights reserved. License: 2-clause BSD
