@@ -385,7 +385,10 @@ iec_close(void)
         for (unsigned track = 1; track <= drive.tracks; track++) collect_sectors(track);
         FILE *out = fopen(writeback_path, "wbx");
         saved = out && fwrite(disk_image, 1, disk_size, out) == disk_size;
-        if (out && fclose(out) != 0) saved = false;
+        if (out) {
+            if (fclose(out) != 0) saved = false;
+            if (!saved) remove(writeback_path);
+        }
         if (!saved) fprintf(stderr, "IEC: could not save D64 copy: %s\n", writeback_path);
         else fprintf(stderr, "IEC: saved D64 copy: %s\n", writeback_path);
         writeback_path = NULL;

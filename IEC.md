@@ -15,7 +15,11 @@ After the drive starts, use `LOAD"$",9` and `LIST` to see the
 directory. Use `LOAD"PROGRAM",9` and `RUN` for an X16 program on the disk.
 Allow the drive to finish its power-on self-test before starting an
 automated load. The host CPU clock is set independently with `-mhz`.
-Both 2 and 8 MHz loaded test programs after the drive was ready.
+Both ROM profiles loaded the test D64 at 2 and 8 MHz after the
+drive was ready. Use 2 MHz for the reference test with stock R49.
+At 8 MHz, a write sequence failed to create the requested file in a
+comparison run even though the guest displayed DOS status 00. The
+emulator uses the selected CPU clock for all runs.
 
 - Use device 9 beside VERA SD or HostFS on device 8. The drive accepts
   device numbers 8–11. Device 8 requires removing the VERA SD image.

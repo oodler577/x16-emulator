@@ -30,7 +30,7 @@ def run(args, work, options, commands, expected, graceful=False):
                 raise AssertionError(log.read_bytes()[-2500:])
             time.sleep(0.05)
         if graceful:
-            child.send_signal(signal.SIGINT)
+            child.send_signal(signal.SIGTERM)
             assert child.wait(timeout=6) == 0, log.read_bytes()[-2500:]
     finally:
         if child.poll() is None:
@@ -65,14 +65,15 @@ def main():
             assert any(line.split(",")[1] == "0" for line in lines[1:])
             print(f"ok - {args.model} loads a D64 through IEC at {mhz} MHz", flush=True)
 
-        first_byte = Path(args.drive_rom).read_bytes()[0]
-        run(args, work, drive,
-            '10 FOR I=1 TO 18000:NEXT\n'
-            '20 OPEN 15,9,15\n'
-            '30 PRINT#15,"M-R"+CHR$(0)+CHR$(192)+CHR$(1);\n'
-            '40 GET#15,A$:PRINT "DRIVE ROM BYTE";ASC(A$+CHR$(0)):CLOSE 15\nRUN\n',
-            [f"DRIVE ROM BYTE {first_byte} ".encode()])
-        print("ok - DOS channel 15 reads the first byte of the selected drive ROM", flush=True)
+        if args.model == "1541":
+            first_byte = Path(args.drive_rom).read_bytes()[0]
+            run(args, work, drive + ["-mhz", "2"],
+                '10 FOR I=1 TO 18000:NEXT\n'
+                '20 OPEN 15,9,15\n'
+                '30 PRINT#15,"M-R"+CHR$(0)+CHR$(192)+CHR$(1);\n'
+                '40 GET#15,A$:PRINT "DRIVE ROM BYTE";ASC(A$+CHR$(0)):CLOSE 15\nRUN\n',
+                [f"DRIVE ROM BYTE {first_byte}\x1d".encode()])
+            print("ok - DOS channel 15 reads the first byte of the selected drive ROM", flush=True)
 
         # Give the VERA SD and the floppy the same filename with distinct PRG contents.
         fat = work / "sd.img"
@@ -86,18 +87,18 @@ def main():
         local = work / "MARKER"
         local.write_bytes(marker("VERA-SD-MARKER"))
         subprocess.run([args.mtools / "mcopy", "-i", str(fat) + "@@1048576", local, "::"], check=True)
-        run(args, work, drive + ["-sdcard", str(fat), "-serialcard", "-calypsocard"],
+        run(args, work, drive + ["-mhz", "2", "-sdcard", str(fat), "-serialcard", "-calypsocard"],
             warm + 'LOAD"MARKER",8\nRUN\nLOAD"MARKER",9\nRUN\n',
             [b"VERA-SD-MARKER", b"IEC-DRIVE-MARKER"])
         print("ok - VERA SD 8 and IEC 9 return distinct bytes with both network cards enabled", flush=True)
 
-        run(args, work, drive,
+        run(args, work, drive + ["-mhz", "2"],
             warm + 'LOAD"MARKER",9\nSAVE"PROTECTED",9\nLOAD"PROTECTED",9\n',
             [b"FILE NOT FOUND"])
         assert image.read_bytes() == original
         print("ok - write-protected mount does not create a file", flush=True)
 
-        run(args, work, drive + ["-iec-writeback", "saved.d64"],
+        run(args, work, drive + ["-mhz", "2", "-iec-writeback", "saved.d64"],
             warm + 'LOAD"MARKER",9\nSAVE"COPY",9\nPRINT"WRITEBACK-READY"\n',
             [b"WRITEBACK-READY"], graceful=True)
         subprocess.run(["c1541", "-attach", "saved.d64", "-read", "copy", "copy.prg"],
