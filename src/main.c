@@ -25,6 +25,7 @@
 #include "video.h"
 #include "via.h"
 #include "serial.h"
+#include "iec_drive.h"
 #include "i2c.h"
 #include "rtc.h"
 #include "smc.h"
@@ -345,6 +346,7 @@ machine_reset()
 	midi_serial_init();
 	netcard_reset();
 	calypso_reset();
+	iec_reset();
 }
 
 void
@@ -421,6 +423,12 @@ usage()
 	printf("\tDisable HostFS through IEEE API interception.\n");
 	printf("\tIEEE API HostFS is normally enabled unless -sdcard or\n");
 	printf("\t-serial is specified.\n");
+	printf("-iec <device> <1541|1541-II> <drive-rom> <d64>\n");
+	printf("\tAttach a ROM-backed Commodore IEC drive. D64 is write-protected by default.\n");
+	printf("-iec-writeback <new-d64>\n");
+	printf("\tEnable disk writes and save a separate D64 on clean exit.\n");
+	printf("-iec-trace <new-csv-file>\n");
+	printf("\tRecord IEC transitions in X16 clock cycles.\n");
 	printf("-hostfsdev <unit>\n");
 	printf("\tSet the HostFS IEEE device number. Range 8-31. Default: %d.\n", ieee_unit);
 	printf("-fsroot <directory>\n");
@@ -627,6 +635,9 @@ main(int argc, char **argv)
 	const char *audio_dev_name = NULL;
 	bool serialcard_requested = false;
 	bool calypso_requested = false;
+	unsigned iec_unit = 0;
+	const char *iec_model = NULL, *iec_rom = NULL, *iec_image = NULL;
+	const char *iec_trace = NULL, *iec_writeback = NULL;
 	uint16_t serialcard_address = 0x9fe0;
 	const char *serial2_target = NULL;
 	bool serial2_is_device = false;
@@ -1074,6 +1085,27 @@ main(int argc, char **argv)
 			argc--;
 			argv++;
 			set_system_time = true;
+		} else if (!strcmp(argv[0], "-iec")) {
+			if (argc < 5 || iec_model) usage();
+			char *end;
+			long unit = strtol(argv[1], &end, 10);
+			if (*end || unit < 8 || unit > 11) usage();
+			iec_unit = (unsigned)unit;
+			iec_model = argv[2];
+			iec_rom = argv[3];
+			iec_image = argv[4];
+			argc -= 5;
+			argv += 5;
+		} else if (!strcmp(argv[0], "-iec-writeback")) {
+			if (argc < 2 || iec_writeback || argv[1][0] == '-') usage();
+			iec_writeback = argv[1];
+			argc -= 2;
+			argv += 2;
+		} else if (!strcmp(argv[0], "-iec-trace")) {
+			if (argc < 2 || iec_trace || argv[1][0] == '-') usage();
+			iec_trace = argv[1];
+			argc -= 2;
+			argv += 2;
 		} else if (!strcmp(argv[0], "-serial")) {
 			argc--;
 			argv++;
@@ -1236,6 +1268,35 @@ main(int argc, char **argv)
 		}
 	}
 
+	if (((iec_trace || iec_writeback) && !iec_model) || (iec_model && has_serial)) {
+		fprintf(stderr, "IEC: use -iec-trace and -iec-writeback with -iec, and use only one of -serial and -iec.\n");
+		return 1;
+	}
+	if (iec_model) {
+		if ((iec_unit == 8 && sdcard_path) ||
+		    (iec_unit == ieee_unit && (hostfs_set || prg_path))) {
+			fprintf(stderr, "IEC: device %u conflicts with SD, HostFS or PRG autoload.\n", iec_unit);
+			return 1;
+		}
+		if (iec_unit == ieee_unit) {
+			no_ieee_intercept = true;
+			using_hostfs = false;
+		}
+		if (!iec_attach(iec_model, iec_unit, iec_rom, iec_image) ||
+		    (iec_trace && !iec_open_trace(iec_trace))) return 1;
+		if (iec_writeback) {
+			FILE *existing = fopen(iec_writeback, "rb");
+			if (existing) {
+				fclose(existing);
+				fprintf(stderr, "IEC: writeback copy already exists: %s\n", iec_writeback);
+				return 1;
+			}
+			iec_set_writeback(iec_writeback);
+		}
+		fprintf(stderr, "IEC: %s on device %u, %s image %s\n",
+		        iec_model, iec_unit, iec_writeback ? "writable copy of" : "write-protected", iec_image);
+	}
+
 	if (using_hostfs && !audio_buffers_set) {
 #ifdef __EMSCRIPTEN__
 		audio_buffers = 8; // wasm has larger buffers in audio.c, so we keep it 8 even w/ HostFS
@@ -1371,7 +1432,7 @@ main(int argc, char **argv)
 
 	main_shutdown();
 	memory_dump_usage_counts();
-	return 0;
+	return iec_close() ? 0 : 1;
 }
 
 void main_shutdown() {
@@ -1799,6 +1860,8 @@ emulator_loop(void *param)
 		vera_spi_step(MHZ, clocks);
 		if (has_serial) {
 			serial_step(clocks);
+		} else if (iec_enabled) {
+			iec_step(clocks, MHZ);
 		}
 		if (has_via2) {
 			via2_step(clocks);

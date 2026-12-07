@@ -73,6 +73,8 @@ jobs:
         run: |
           mkdir serial-network-linux
           cp build/x16emu LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.sh packaging/start-gopher.sh serial-network-linux/
+          cp IEC.md serial-network-linux/
+          cp src/extern/chips/LICENSE serial-network-linux/LICENSE-chips.txt
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-linux/
       - uses: actions/upload-artifact@v4
         if: always()
@@ -134,6 +136,8 @@ jobs:
         run: |
           mkdir serial-network-windows
           cp build/x16emu.exe LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.bat packaging/start-gopher.bat serial-network-windows/
+          cp IEC.md serial-network-windows/
+          cp src/extern/chips/LICENSE serial-network-windows/LICENSE-chips.txt
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-windows/
           python packaging/windows_dependencies.py serial-network-windows/x16emu.exe /ucrt64/bin
       - name: Test extracted Windows ZIP without MSYS2 on PATH

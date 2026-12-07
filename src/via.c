@@ -6,6 +6,7 @@
 #include "i2c.h"
 #include "memory.h"
 #include "serial.h"
+#include "iec_drive.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -296,7 +297,9 @@ via1_write(uint8_t reg, uint8_t value)
 	via_write(&via[0], reg, value);
 	if (reg == 0 || reg == 2) {
 		// PB
-		const uint8_t pb = via[0].registers[0] | ~via[0].registers[2];
+		const uint8_t pb = iec_enabled
+			? (via[0].registers[0] & via[0].registers[2])
+			: (via[0].registers[0] | ~via[0].registers[2]);
 		serial_port.in.atn = (pb & SERIAL_ATNIN_MASK) != 0;
 		serial_port.in.clk = (pb & SERIAL_CLOCKIN_MASK) == 0;
 		serial_port.in.data = (pb & SERIAL_DATAIN_MASK) == 0;
