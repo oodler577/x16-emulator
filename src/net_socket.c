@@ -5,6 +5,7 @@
 #endif
 #include "net_socket.h"
 #include "net_serial.h"
+#include <string.h>
 #ifdef __EMSCRIPTEN__
 struct net_socket { int unused; };
 net_socket *net_socket_create(void) { return NULL; }
@@ -16,6 +17,7 @@ void net_socket_serial_config(net_socket *n,unsigned b,unsigned l,unsigned m) { 
 unsigned net_socket_modem_lines(net_socket *n) { (void)n;return 0; }
 void net_socket_disconnect(net_socket *n) { (void)n; }
 int net_socket_state(net_socket *n) { (void)n;return NET_FAILED; }
+void net_socket_local_address(char a[16]) { strcpy(a,"127.0.0.1"); }
 bool net_socket_refused(net_socket *n) { (void)n;return false; }
 bool net_socket_established(net_socket *n) { (void)n;return false; }
 size_t net_socket_available(net_socket *n) { (void)n;return 0; }
@@ -34,6 +36,7 @@ typedef SOCKET socket_handle;
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <netinet/in.h>
 #include <netdb.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -612,6 +615,37 @@ void net_socket_disconnect(net_socket *n)
     memset(n->password,0,sizeof(n->password));
     free(n->download); n->download=NULL; n->download_length=0;
     SDL_UnlockMutex(n->lock);
+}
+void net_socket_local_address(char address[16])
+{
+    // Connecting a UDP socket sends nothing: it only picks the route, and so
+    // the local address. 192.0.2.1 is a documentation address (RFC 5737).
+    strcpy(address,"127.0.0.1");
+#ifdef _WIN32
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2,2),&data)) return;
+#endif
+    socket_handle s=socket(AF_INET,SOCK_DGRAM,0);
+    if (s!=BAD_SOCKET) {
+        struct sockaddr_in peer,local;
+        memset(&peer,0,sizeof(peer));
+        peer.sin_family=AF_INET; peer.sin_port=htons(9);
+        peer.sin_addr.s_addr=htonl(0xc0000201);
+#ifdef _WIN32
+        int length=sizeof(local);
+#else
+        socklen_t length=sizeof(local);
+#endif
+        if (!connect(s,(struct sockaddr *)&peer,sizeof(peer)) &&
+            !getsockname(s,(struct sockaddr *)&local,&length)) {
+            unsigned long ip=ntohl(local.sin_addr.s_addr);
+            if (ip) snprintf(address,16,"%lu.%lu.%lu.%lu",ip>>24,(ip>>16)&255,(ip>>8)&255,ip&255);
+        }
+        close_socket(s);
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
 }
 int net_socket_state(net_socket *n)
 {

@@ -58,11 +58,33 @@ The card is disabled unless `-serialcard` is present. Its default network UART i
 ## Host bridge and mock Wi-Fi
 
 **This is a host network bridge, not an ESP32 firmware image or a Wi-Fi radio.**
-`ATI`, `ATI2`, `ATI3`, `ATW` and `AT+CONFIG` identify the Wi-Fi interface as a
-**MOCK**. `ATW"label,password"` changes only a mock SSID label; no Wi-Fi connection
+`ATI`, `ATI3`, `ATW` and `AT+CONFIG` identify the Wi-Fi interface as a
+**MOCK**. `ATI2` answers with the host's own IPv4 address, as Zimodem answers with
+the modem's. `ATW"label,password"` changes only a mock SSID label; no Wi-Fi connection
 is made and no password is saved. The configuration menu offers bridge status
 and a mock label. Your host's network routing and DNS provide connectivity.
 No credentials or real Wi-Fi settings are needed for ordinary TCP connections.
+
+## Several connections in command mode
+
+Zimodem's command mode can hold several TCP connections at once, without `ATD`'s
+stream mode. This model has up to eight of them, after Zimodem's `zcommand.ino`:
+
+| Command | Behavior |
+| --- | --- |
+| `ATC"host:port"` | Connect: `CONNECT n` (with `X1`) or `NO ANSWER`. The new connection becomes the current one. Ids count up and are never reused, also after `ATZ` |
+| `ATCn`, `ATC0` | Make connection n current (`ERROR` without one); list the connections |
+| `ATTn` + n bytes | Send n raw bytes on the current connection, then `OK`. `ERROR` at once, before the bytes, when it is not connected; `ERROR` after 60 seconds without the rest |
+| `ATHn`, `ATH` | Close connection n; close them all |
+| `ATF3`, then XON ($11) | Pull mode: each XON gets one packet, `[ id size crc8 ]`, an end of line and `size` raw bytes (at most `S40`, 127). With nothing waiting the packet is empty. `id` is the low byte of the connection's id |
+| `NO CARRIER n` | Sent once after the peer closed connection n and its data went out; with `ATF3` in front of an XON's packet. The connection stays listed until `ATHn` |
+
+As on Zimodem's X16 build, packets are held back after `ATZ` until `AT&K3` or an
+XON, and `ATF3` leaves the modem's RTS (the X16's CTS) off, so a program turns the
+UART's automatic CTS off. `ATF0`, `ATF1`, `ATF2` and `ATF4` send packets as data
+arrives (`ATF2` one per XON). `S45=3` leaves the crc8 out; the hex and decimal
+packet formats (`S45=1`, `S45=2`) are not there, and neither is `ATLn` (send a
+packet again). The command line ignores NULs and anything in front of the `AT`.
 
 ## ROMTERM commands
 

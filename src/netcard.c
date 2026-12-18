@@ -45,6 +45,24 @@ static bool untouched;
 static uint64_t idle_clocks, idle_period;
 static unsigned idle_mhz;
 
+// Zimodem's command mode with several connections (ATC"host:port", ATCn, ATTn,
+// ATHn) and its packets, after zcommand.ino. The list keeps Zimodem's order:
+// a new connection goes to the end. Ids count on for as long as the emulator runs.
+#define CONNECTIONS 8
+enum { FLOW_RTSCTS, FLOW_XONXOFF, FLOW_AUTOOFF, FLOW_MANUAL, FLOW_DISABLED };
+typedef struct {
+    net_socket *socket; // kept by its slot when the connection is closed
+    unsigned long id;
+    bool was_connected; // NO CARRIER not yet sent
+    char name[264];
+} connection;
+static connection connections[CONNECTIONS];
+static unsigned connection_count, flow, transmit_left;
+static int current_connection=-1, next_connection=-1;
+static unsigned long next_id;
+static bool connecting, packet_xon, extended;
+static uint64_t transmit_clock;
+
 static unsigned fifo_size(const uart_state *u) { return u->fcr & 1 ? 16 : 1; }
 static unsigned trigger(const uart_state *u) {
     static const unsigned levels[4]={1,4,8,14};
@@ -73,10 +91,28 @@ static void hangup(bool notice) {
     escape_count=0; telnet_count=telnet_head=telnet_state=0;
     if (notice && was_connected) result(RESULT_CARRIER);
 }
+static void close_connection(unsigned index) {
+    connection closed=connections[index];
+    net_socket_disconnect(closed.socket);
+    memmove(connections+index,connections+index+1,(connection_count-index-1)*sizeof(connection));
+    connections[--connection_count]=closed;
+    // As Zimodem: a closed current (or next) connection gives way to the first.
+    if (current_connection==(int)index) current_connection=connection_count ? 0 : -1;
+    else if (current_connection>(int)index) current_connection--;
+    if (next_connection==(int)index) next_connection=connection_count ? 0 : -1;
+    else if (next_connection>(int)index) next_connection--;
+}
+static void close_connections(void) {
+    if (connecting) net_socket_disconnect(connections[connection_count].socket);
+    while (connection_count) close_connection(connection_count-1);
+    connecting=false; transmit_left=0; current_connection=next_connection=-1;
+}
 static void modem_reset(void) {
     hangup(false);
+    close_connections();
+    flow=FLOW_RTSCTS; packet_xon=false; extended=true; // the X16 build holds packets back
     listening=listen_pending=false; listener_port=0; config_menu=false;
-    memset(sregs,0,sizeof(sregs)); sregs[2]=43; sregs[12]=50; sregs[63]=2;
+    memset(sregs,0,sizeof(sregs)); sregs[2]=43; sregs[12]=50; sregs[40]=127; sregs[63]=2;
     quiet=false; echo_on=true; numeric=false; hardware_flow=true;
     eol_mode=1; hangup_mode=2; command_length=0; command_overflow=false;
 }
@@ -106,6 +142,8 @@ void netcard_reset(void) {
 void netcard_close(void) {
     netcard_enabled=false;
     net_socket_destroy(network); network=NULL;
+    for (unsigned i=0;i<CONNECTIONS;i++) { net_socket_destroy(connections[i].socket); connections[i].socket=NULL; }
+    connection_count=0; connecting=false; current_connection=next_connection=-1;
     net_socket_destroy(serial_peer); serial_peer=NULL; serial_target[0]=0;
 }
 static bool rts(const uart_state *u) {
@@ -113,8 +151,9 @@ static bool rts(const uart_state *u) {
 }
 static bool cts(unsigned port) {
     if (port) return (net_socket_modem_lines(serial_peer)&0x10) && net_socket_space(serial_peer)>=16;
-    return response_count < RESPONSE_SIZE-512 &&
-        (!streaming || net_socket_space(network) >= 16) && !dialing;
+    // With ATF3 Zimodem leaves its RTS (our CTS) off.
+    return response_count < RESPONSE_SIZE-512 && flow!=FLOW_MANUAL &&
+        (!streaming || net_socket_space(network) >= 16) && !dialing && !connecting;
 }
 static void update_msr(unsigned port) {
     uart_state *u=&uarts[port];
@@ -126,7 +165,7 @@ static void update_msr(unsigned port) {
         value=(uint8_t)net_socket_modem_lines(serial_peer);
     } else {
         value=(cts(0) ? 0x10 : 0) | 0x20 |
-              ((streaming || escaped) ? 0x80 : 0) | (incoming ? 0x40 : 0);
+              ((streaming || escaped || connection_count) ? 0x80 : 0) | (incoming ? 0x40 : 0);
     }
     uint8_t changed=u->msr ^ value;
     if (changed & 0x10) u->delta |= 1;
@@ -355,11 +394,93 @@ static bool stream_write(uint8_t value) {
     if (telnet_mode && value==255) return net_socket_write(network,value);
     return true;
 }
+static bool start_connect(const char *text) {
+    char endpoint[256],host[256],port[6];
+    if (!unquote(text,endpoint,sizeof(endpoint))) return false;
+    if (!split_endpoint(endpoint,host,sizeof(host),port)) {
+        if (!*endpoint || strchr(endpoint,':')) return false;
+        snprintf(host,sizeof(host),"%s",endpoint); strcpy(port,"23");
+    }
+    next_id++; // a failed connect uses up an id as well
+    if (connection_count==CONNECTIONS) { result(RESULT_ANSWER); return true; }
+    connection *c=&connections[connection_count];
+    if (!c->socket) c->socket=net_socket_create();
+    if (!c->socket || !net_socket_connect(c->socket,host,port)) { result(RESULT_ANSWER); return true; }
+    c->id=next_id;
+    snprintf(c->name,sizeof(c->name),"%s:%s",host,port);
+    connecting=true;
+    return true;
+}
+static uint8_t crc8(const uint8_t *data,unsigned length) {
+    uint8_t crc=0;
+    while (length--) {
+        uint8_t value=*data++;
+        for (unsigned bit=0;bit<8;bit++) {
+            bool sum=(crc^value)&1;
+            crc>>=1; if (sum) crc^=0x8c;
+            value>>=1;
+        }
+    }
+    return crc;
+}
+static void packet_header(unsigned long id,unsigned size,unsigned crc) {
+    char header[48];
+    if (sregs[45]==3) snprintf(header,sizeof(header),"[ %lu %u ]",id,size);
+    else snprintf(header,sizeof(header),"[ %lu %u %u ]",id,size,crc);
+    queue_text(header); queue_eol();
+}
+// ZCommand::sendNextPacket(): the next connection in turn with data gets one
+// packet out. A connection that has ended, with its data out, gets its
+// NO CARRIER line. With ATF3 an XON is answered by one packet, an empty one
+// when nothing waits; NO CARRIER lines may come before it.
+static void send_next_packet(void) {
+    int first=next_connection;
+    if (next_connection<0 || next_connection+1>=(int)connection_count) {
+        first=-1; next_connection=connection_count ? 0 : -1;
+    } else next_connection++;
+    while (next_connection>=0 && packet_xon) {
+        connection *c=&connections[next_connection];
+        // The state first: data and the end may both arrive between the two.
+        bool connected=net_socket_state(c->socket)==NET_CONNECTED;
+        size_t size=net_socket_available(c->socket);
+        if (size) {
+            uint8_t data[255];
+            if (size>sregs[40]) size=sregs[40];
+            for (size_t i=0;i<size;i++) data[i]=(uint8_t)net_socket_read(c->socket);
+            packet_header(c->id&255,(unsigned)size,crc8(data,(unsigned)size));
+            for (size_t i=0;i<size;i++) queue_byte(data[i]);
+            if (flow==FLOW_AUTOOFF) packet_xon=false;
+            else if (flow==FLOW_MANUAL) { packet_xon=false; return; }
+            break;
+        }
+        if (!connected && c->was_connected) {
+            c->was_connected=false;
+            if (!quiet) {
+                queue_eol();
+                if (numeric) queue_text("3");
+                else {
+                    char line[40];
+                    if (extended) snprintf(line,sizeof(line),"NO CARRIER %lu",c->id);
+                    else strcpy(line,"NO CARRIER");
+                    queue_text(line);
+                }
+                queue_eol();
+                if (flow==FLOW_MANUAL) return; // the packet follows in the next pass
+            }
+        }
+        next_connection=next_connection+1>=(int)connection_count ? -1 : next_connection+1;
+        if (next_connection==first) break;
+    }
+    if (flow==FLOW_MANUAL && packet_xon) {
+        packet_xon=false;
+        packet_header(connection_count ? connections[0].id : 0,0,0);
+    }
+}
 static void execute_command(void) {
     const char *p=command;
-    if (toupper((unsigned char)p[0]) != 'A' || toupper((unsigned char)p[1]) != 'T') {
-        result(RESULT_ERROR); return;
-    }
+    // As Zimodem, skip what comes before the AT (a ^C sent to get back in step).
+    while (p[0] && (toupper((unsigned char)p[0]) != 'A' || toupper((unsigned char)p[1]) != 'T')) p++;
+    if (!p[0]) { result(RESULT_ERROR); return; }
     p+=2;
     bool valid=true;
     while (*p && valid) {
@@ -412,7 +533,10 @@ static void execute_command(void) {
             value=number(&p,&found);
             if (op == 'W') { valid=!found || value == 0; }
             else if (op == 'P') valid=found && value == 0;
-            else if (op == 'K' && found && (value == 0 || value == 3)) hardware_flow=value == 3;
+            else if (op == 'K' && found && value <= 6) {
+                flow=value==3 || value==6 ? FLOW_RTSCTS : value>=4 ? FLOW_XONXOFF : FLOW_DISABLED;
+                hardware_flow=flow==FLOW_RTSCTS; packet_xon=true;
+            }
             else valid=false;
             continue;
         }
@@ -426,6 +550,7 @@ static void execute_command(void) {
             if (index==63 && (value==0 || value==2 || value==3)) hangup_mode=(unsigned)value;
             else if (index==0 || index==2 || index==12 || index==41 || index==62) { if (value>255) { valid=false; break; } }
             else if (index==45 && value<=3) { }
+            else if (index==40 && value>=1 && value<=255) { }
             else if ((index==46 || index==48 || index==50 || index==54) && value==0) { }
             else { valid=false; break; }
             sregs[index]=(unsigned)value;
@@ -436,9 +561,11 @@ static void execute_command(void) {
         case 'E': valid=found && value <= 1; if (valid) echo_on=value != 0; break;
         case 'Q': valid=found && value <= 1; if (valid) quiet=value != 0; break;
         case 'V': valid=found && value <= 1; if (valid) numeric=value == 0; break;
-        case 'X': valid=found && value <= 1; break;
+        case 'X': valid=found && value <= 1; if (valid) extended=value != 0; break;
         case 'R': valid=found && value <= 1; if (valid) eol_mode=(unsigned)value; break;
-        case 'F': valid=found && (value == 0 || value == 4); if (valid) hardware_flow=value == 0; break;
+        case 'F': valid=found && value <= FLOW_DISABLED;
+            if (valid) { flow=(unsigned)value; hardware_flow=flow==FLOW_RTSCTS; if (flow==FLOW_MANUAL) packet_xon=false; }
+            break;
         case 'B': valid=found && value > 0 && value <= 921600; if (valid) modem_baud=value; break;
         case 'N': valid=found && value<=1; if (valid) { listening=false; listener_port=0; if (!streaming && !escaped) hangup(false); } break;
         case 'A':
@@ -452,20 +579,67 @@ static void execute_command(void) {
             } else valid=false;
             break;
         case 'O': valid=escaped && (!found || value==0); if (valid) { escaped=false; streaming=true; result(RESULT_CONNECT); return; } break;
+        case 'T': {
+            // ATTn: n raw bytes follow for the current connection. Without one that
+            // is connected the answer is ERROR at once, before the bytes come.
+            connection *c=current_connection>=0 ? &connections[current_connection] : NULL;
+            if (!c || net_socket_state(c->socket)!=NET_CONNECTED) { valid=false; break; }
+            if (found && value>0) {
+                if (value>65535) { valid=false; break; }
+                transmit_left=(unsigned)value; transmit_clock=0;
+                return; // OK after the last byte
+            }
+            // ATT and text: the text and an end of line
+            for (;*p;p++) net_socket_write(c->socket,(unsigned char)*p);
+            net_socket_write(c->socket,13); net_socket_write(c->socket,10);
+            break;
+        }
         case 'C': {
+            if (!found && *p=='"') {
+                valid=start_connect(p);
+                if (valid) return; // CONNECT n or NO ANSWER comes from netcard_step()
+                break;
+            }
+            if (found && value) {
+                unsigned index=0;
+                while (index<connection_count && connections[index].id!=value) index++;
+                if (index<connection_count) { current_connection=(int)index; break; }
+                if (value>1) { valid=false; break; }
+            }
+            if (found && !value && connection_count) {
+                // ATC0: every connection; an ended one stays listed until its ATHn
+                queue_eol();
+                for (unsigned i=0;i<connection_count;i++) {
+                    char line[320];
+                    snprintf(line,sizeof(line),"%s %lu %s",
+                        net_socket_state(connections[i].socket)==NET_CONNECTED ? "CONNECTED" : "NO CARRIER",
+                        connections[i].id,connections[i].name);
+                    queue_text(line); queue_eol();
+                }
+                break;
+            }
             char info[384]; valid=!found || value<=1;
             if (valid) { snprintf(info,sizeof(info),"%s 1 %s",(streaming || escaped) ? "CONNECTED" : incoming ? "RINGING" : "DISCONNECTED",peer_name);
                 queue_eol(); queue_text(info); queue_eol();
                 if (listening) { snprintf(info,sizeof(info),"LISTENING 1 127.0.0.1:%u",listener_port); queue_text(info); queue_eol(); } }
             break;
         }
-        case 'H': valid=!found || value<=1; if (valid) { hangup(false); restart_listener(); } break;
+        case 'H':
+            if (found && !value && current_connection>=0) { close_connection((unsigned)current_connection); break; }
+            if (found && value) {
+                unsigned index=0;
+                while (index<connection_count && connections[index].id!=value) index++;
+                if (index<connection_count) { close_connection(index); break; }
+            }
+            valid=!found || value<=1;
+            if (valid) { hangup(false); restart_listener(); if (!found) close_connections(); }
+            break;
         case 'Z': valid=!found || value == 0; if (valid) modem_reset(); break;
         case 'I': {
             valid=!found || value<=6;
             if (valid) {
                 queue_eol();
-                if (value==2) queue_text("Host bridge: host routing and DNS (no guest Wi-Fi IP)");
+                if (value==2) { char ip[16]; net_socket_local_address(ip); queue_text(ip); } // the host's address
                 else if (value==3) { queue_text("MOCK Wi-Fi SSID: "); queue_text(mock_ssid); }
                 else if (value==1 || value==5) {
                     char info[256]; snprintf(info,sizeof(info),"E%u V%u Q%u B%lu R%u S0=%u S45=%u S62=%u S63=%u",echo_on,!numeric,quiet,modem_baud,eol_mode,sregs[0],sregs[45],sregs[62],hangup_mode); queue_text(info);
@@ -496,7 +670,24 @@ static bool modem_accept(uint8_t value) {
         silence_clock=0;
         return true;
     }
-    if (dialing || listen_pending) return false;
+    if (dialing || listen_pending || connecting) return false;
+    if (transmit_left) {
+        // ATTn's data: every value goes through. A full queue holds the byte back;
+        // a connection that ended meanwhile loses it, and the answer is still OK.
+        connection *c=&connections[current_connection];
+        if (!net_socket_write(c->socket,value) && net_socket_state(c->socket)==NET_CONNECTED) return false;
+        transmit_clock=0;
+        if (!--transmit_left) result(RESULT_OK);
+        return true;
+    }
+    if (!value) return true; // the command line ignores NULs
+    if ((value==17 || value==19) && flow>=FLOW_XONXOFF && flow<=FLOW_MANUAL) {
+        if (flow!=FLOW_XONXOFF) {
+            packet_xon=value==17;
+            if (packet_xon && flow==FLOW_MANUAL) send_next_packet();
+        }
+        return true;
+    }
     if (echo_on) queue_byte(value);
     if (value == 10 && !command_length) return true;
     if (value == 13) {
@@ -508,6 +699,7 @@ static bool modem_accept(uint8_t value) {
             else if (same(command,"2")) { config_menu=2; queue_text("\r\nMock SSID label: "); }
             else queue_text("\r\nChoose 1, 2 or Q: ");
         }
+        else if (!command_length && !command_overflow) { } // an empty line: no answer
         else if (command_overflow || command_length < 2) result(RESULT_ERROR);
         else execute_command();
         memset(command,0,sizeof(command));
@@ -612,7 +804,33 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
         if (!net_socket_write(network,telnet_queue[telnet_head])) break;
         telnet_head=(telnet_head+1)%sizeof(telnet_queue); telnet_count--;
     }
-    bool modem_active=listening || dialing || downloading || streaming || escaped || incoming;
+    if (connecting) {
+        connection *c=&connections[connection_count];
+        int state=net_socket_state(c->socket);
+        if (state==NET_CONNECTED) {
+            connecting=false; c->was_connected=true;
+            current_connection=(int)connection_count++;
+            if (!quiet) {
+                char line[40];
+                if (numeric) strcpy(line,"1");
+                else if (extended) snprintf(line,sizeof(line),"CONNECT %lu",c->id);
+                else strcpy(line,"CONNECT");
+                queue_eol(); queue_text(line); queue_eol();
+            }
+        } else if (state!=NET_DIALING) {
+            connecting=false; net_socket_disconnect(c->socket); result(RESULT_ANSWER);
+        }
+    }
+    if (transmit_left && (transmit_clock+=normalized)>=(uint64_t)60*8000000) {
+        transmit_left=0; result(RESULT_ERROR); // Zimodem's serial timeout: 60 s
+    }
+    // Zimodem's loop sends packets while they are switched on (and the rest of
+    // an XON's answer after a NO CARRIER line).
+    if (packet_xon && !connecting && !transmit_left && !streaming && !downloading &&
+        (connection_count || flow==FLOW_MANUAL) && response_count<RESPONSE_SIZE-512)
+        send_next_packet();
+    bool modem_active=listening || dialing || downloading || streaming || escaped || incoming ||
+        connecting || connection_count || transmit_left;
     int socket_state=modem_active ? net_socket_state(network) : NET_IDLE;
     if (listen_pending && (socket_state==NET_LISTENING || socket_state==NET_CONNECTED)) {
         listen_pending=false; result(RESULT_OK);

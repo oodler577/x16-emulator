@@ -70,6 +70,93 @@ class Protocols(unittest.TestCase):
         self.c.wait(lambda:self.c.read(6)&128)
     def escape(self):
         self.c.step(8_100_000); self.c.send(b'+++'); self.c.step(8_100_000)
+    # Zimodem's command mode with several connections, as zcommand.ino does it.
+    def multi(self):
+        self.c.send(b'ATZ\r'); self.until(b'OK\r\n'); self.c.eol=1
+        for command in (b'ATE0V1Q0X1S45=0S40=127',b'AT&K3',b'ATF3'):
+            self.assertTrue(self.c.command(command).endswith(b'OK\r\n'))
+        self.c.write(4,3) # ATF3 leaves the modem's RTS off: no automatic CTS from here
+    def line(self):
+        while True:
+            text=bytearray()
+            while not text.endswith(b'\r\n'): text+=self.c.receive(1)
+            if len(text)>2: return bytes(text[:-2])
+    def connect(self,port):
+        self.c.send(f'ATC"127.0.0.1:{port}"\r'.encode())
+        answer=self.line().split()
+        self.assertEqual(answer[0],b'CONNECT'); return int(answer[1])
+    def xon(self):
+        """One XON: the lines before the packet, its id and its data."""
+        self.c.send(b'\x11'); notices=[]
+        while True:
+            text=self.line()
+            if text.startswith(b'['): break
+            notices.append(text)
+        _,number,size,crc,_=text.split()
+        data=self.c.receive(int(size)); value=0
+        for byte in data:
+            for _ in range(8):
+                value=(value>>1)^(0x8c if (value^byte)&1 else 0); byte>>=1
+        self.assertEqual(int(crc),value)
+        return notices,int(number),data
+    def test_pull_mode_packets_send_and_no_carrier(self):
+        payload=bytes(range(256))+b'\r\n\x11\x13'*11
+        sent=b'\x00\x11\x13\r\n\x03AT\xff'
+        def serve(conn):
+            conn.sendall(payload)
+            if recv_exact(conn,len(sent))!=sent: raise AssertionError('ATTn data changed')
+        with Server(serve) as server:
+            self.multi()
+            number=self.connect(server.port)
+            data=b''
+            while len(data)<len(payload):
+                notices,packet,part=self.xon()
+                self.assertEqual((notices,packet),([],number&255))
+                self.assertLessEqual(len(part),127); data+=part
+            self.assertEqual(data,payload)
+            self.assertEqual(self.xon(),([],number,b'')) # nothing waiting: an empty packet
+            self.c.send(f'ATT{len(sent)}\r'.encode()+sent); self.assertEqual(self.line(),b'OK')
+            notices=[]; deadline=time.monotonic()+5
+            while not notices and time.monotonic()<deadline: notices,_,part=self.xon()
+            self.assertEqual((notices,part),([f'NO CARRIER {number}'.encode()],b''))
+            self.assertEqual(self.xon(),([],number,b'')) # said once
+            self.assertTrue(self.c.command(b'ATT1').endswith(b'ERROR\r\n')) # before any data
+            self.assertIn(f'NO CARRIER {number} 127.0.0.1:{server.port}'.encode(),self.c.command(b'ATC0'))
+            self.assertTrue(self.c.command(f'ATH{number+1000}'.encode()).endswith(b'ERROR\r\n'))
+            self.assertTrue(self.c.command(f'ATH{number}'.encode()).endswith(b'OK\r\n'))
+            self.assertEqual(self.xon(),([],0,b''))
+    def test_connections_ids_select_reset_and_resync(self):
+        def echo(conn):
+            while True:
+                data=conn.recv(256)
+                if not data: return
+                conn.sendall(data)
+        with Server(echo) as one, Server(echo) as two:
+            self.multi()
+            first=self.connect(one.port); second=self.connect(two.port)
+            self.assertEqual(second,first+1)
+            self.c.send(b'ATT3\rtwo'); self.assertEqual(self.line(),b'OK') # the newest is current
+            self.assertTrue(self.c.command(f'ATC{first}'.encode()).endswith(b'OK\r\n'))
+            self.c.send(b'ATT3\rone'); self.assertEqual(self.line(),b'OK')
+            got={}; deadline=time.monotonic()+5
+            while len(got)<2 and time.monotonic()<deadline:
+                _,packet,data=self.xon()
+                if data: got[packet]=data
+            self.assertEqual(got,{first&255:b'one',second&255:b'two'})
+            self.assertTrue(self.c.command(f'ATC{second+1000}'.encode()).endswith(b'ERROR\r\n'))
+            # 256 NULs finish an ATTn left waiting; the command line ignores the rest,
+            # and what comes before an AT (^C)
+            self.c.send(b'ATT200\rshort'+bytes(256)+b'\x03AT\r')
+            self.assertEqual((self.line(),self.line()),(b'OK',b'OK'))
+            self.c.send(b'ATZ\r'); self.until(b'OK\r\n')
+        self.multi()
+        with socket.socket() as unused:
+            unused.bind(('127.0.0.1',0)); refused=unused.getsockname()[1]
+        self.c.send(f'ATC"127.0.0.1:{refused}"\r'.encode())
+        self.assertEqual(self.line(),b'NO ANSWER')
+        with Server(echo) as three:
+            self.assertEqual(self.connect(three.port),second+2) # ids count on, a failure used one
+            self.c.send(b'ATH\r'); self.assertEqual(self.line(),b'OK')
     def test_wifi_mock_and_status(self):
         self.assertIn(b'MOCK',self.c.command(b'ATW'))
         result=self.c.command(b'ATW"MY TEST,never-stored-password"')
