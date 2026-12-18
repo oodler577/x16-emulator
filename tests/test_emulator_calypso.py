@@ -38,8 +38,12 @@ def run(emulator, rom, stock_driver, serial_driver, image, flags):
             listener.bind(("127.0.0.1", 0))
             listener.listen()
         ports = [listener.getsockname()[1] for listener in listeners]
+        with socket.socket() as unused:  # a port nobody listens on: connects are refused
+            unused.bind(("127.0.0.1", 0))
+            refused_port = unused.getsockname()[1]
         guest = image.replace(b"LOWS", bytes(port & 0xff for port in ports[:4]))
         guest = guest.replace(b"HIGH", bytes(port >> 8 for port in ports[:4]))
+        guest = guest.replace(b"RP", refused_port.to_bytes(2, "little"))
         guest = guest.replace(b"SERIAL", bytes([serial]) + b"ERIAL")
         if serial:
             guest = guest.replace(b":00000", f":{ports[4]:05}".encode())
@@ -82,7 +86,7 @@ def main():
         subprocess.run([args.assembler, "-q", "-a", "-B", "--nostart", "-o", guest,
                         Path(__file__).with_name("calypso_guest.asm")], check=True)
         image = guest.read_bytes()
-    if any(image.count(marker) != 1 for marker in (b"LOWS", b"HIGH")):
+    if any(image.count(marker) != 1 for marker in (b"LOWS", b"HIGH", b"RP")):
         raise AssertionError("guest port markers missing or ambiguous")
     for flags in [("-calypsocard",), ("-serialcard", "-calypsocard"), ("-calypsocard", "-serialcard")]:
         run(args.emulator.resolve(), args.rom.resolve(), stock_driver, args.x16net.read_bytes(), image, flags)

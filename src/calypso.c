@@ -12,7 +12,8 @@ enum {
     READ_BUFFER = 2, WRITE_DMA = 3, READ_DMA = 4, WRITE_DONE = 7, READ_DONE = 8,
     READY_REQUEST = 1, READY_RESPONSE = 2,
     OPEN = 10, CLOSE = 11, SEND = 12, RECEIVE = 13, RESOLVE = 14,
-    HAS_DATA = 1, CONNECTED = 2, FAILED = 4 | (7 << 5)
+    // Status: release 9.3 and later set bit 2 with every error; its code is in bits 5-7.
+    HAS_DATA = 1, CONNECTED = 2, FAULT = 4, REFUSED = FAULT | (1 << 5), FAILED = FAULT | (7 << 5)
 };
 
 bool calypso_enabled;
@@ -20,6 +21,7 @@ static net_socket *slots[SLOT_COUNT], *resolver;
 static uint8_t request[8 + BUFFER_SIZE], response[4 + BUFFER_SIZE];
 static size_t request_size, response_size, position;
 static uint8_t command, address, ready;
+static uint8_t errors[SLOT_COUNT]; // kept after a close, until the slot's next open
 static bool resolving;
 
 void calypso_close(void)
@@ -41,6 +43,7 @@ void calypso_reset(void)
     ready = READY_REQUEST;
     resolving = false;
     request_size = response_size = position = 0;
+    memset(errors, 0, sizeof(errors));
 }
 
 bool calypso_enable(void)
@@ -58,6 +61,12 @@ bool calypso_enable(void)
 fail:
     calypso_close();
     return false;
+}
+
+static uint8_t slot_error(unsigned slot)
+{
+    if (net_socket_state(slots[slot]) != NET_FAILED) return errors[slot];
+    return net_socket_refused(slots[slot]) ? REFUSED : FAILED;
 }
 
 static void resolve_response(void)
@@ -98,11 +107,13 @@ static void handle_request(void)
                 snprintf(ip, sizeof(ip), "%u.%u.%u.%u",
                          args[0], args[1], args[2], args[3]);
                 snprintf(port, sizeof(port), "%u", args[19] | (unsigned)args[20] << 8);
+                errors[args[17]] = 0;
                 response[1] = !net_socket_connect(slots[args[17]], ip, port);
             }
             break;
         case CLOSE:
             if (args[0] < SLOT_COUNT) {
+                errors[args[0]] = slot_error(args[0]);
                 net_socket_disconnect(slots[args[0]]);
                 response[1] = 0;
             }
@@ -159,11 +170,9 @@ static uint8_t read_shared(size_t offset)
     if (offset == 9) return 0x42;
     if (offset >= 10 && offset < 10 + SLOT_COUNT) {
         net_socket *socket = slots[offset - 10];
-        int state = net_socket_state(socket);
         uint8_t status = net_socket_available(socket) ? HAS_DATA : 0;
-        if (state == NET_CONNECTED) status |= CONNECTED;
-        if (state == NET_FAILED) status |= FAILED;
-        return status;
+        if (net_socket_state(socket) == NET_CONNECTED) status |= CONNECTED;
+        return status | slot_error(offset - 10);
     }
     return 0;
 }
