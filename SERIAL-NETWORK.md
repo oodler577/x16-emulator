@@ -74,10 +74,16 @@ stream mode. This model has up to eight of them, after Zimodem's `zcommand.ino`:
 | --- | --- |
 | `ATC"host:port"` | Connect: `CONNECT n` (with `X1`) or `NO ANSWER`. The new connection becomes the current one. Ids count up and are never reused, also after `ATZ` |
 | `ATCn`, `ATC0` | Make connection n current (`ERROR` without one); list the connections |
-| `ATTn` + n bytes | Send n raw bytes on the current connection, then `OK`. `ERROR` at once, before the bytes, when it is not connected; `ERROR` after 60 seconds without the rest |
+| `ATTn` + n bytes | Collect n raw bytes, then queue them on the current connection and return `OK` (command acceptance, not delivery confirmation). `ERROR` at once without a connected current socket; `ERROR` after 60 seconds without the next byte, discarding the entire incomplete payload |
 | `ATHn`, `ATH` | Close connection n; close them all |
 | `ATF3`, then XON ($11) | Pull mode: each XON gets one packet, `[ id size crc8 ]`, an end of line and `size` raw bytes (at most `S40`, 127). With nothing waiting the packet is empty. `id` is the low byte of the connection's id |
 | `NO CARRIER n` | Sent once after the peer closed connection n and its data went out; with `ATF3` in front of an XON's packet. The connection stays listed until `ATHn` |
+
+The reset and transmit behavior follows Bo Zimmerman's
+[Zimodem 4.0.2](https://github.com/bozimmerman/Zimodem/blob/4.0.2/zimodem/zcommand.ino#L1752-L1817)
+and [4.0.3 development source](https://github.com/bozimmerman/Zimodem/blob/a534e5129d88b8b09aa01fe17498d5cd5368569e/zimodem/zcommand.ino#L1763-L1828).
+`ATZ` closes sockets without draining unread bytes; the peer may see EOF or TCP
+reset (RFC 9293 §3.6.1). Physical wire behavior has not been verified here.
 
 As on Zimodem's X16 build, packets are held back after `ATZ` until `AT&K3` or an
 XON, and `ATF3` leaves the modem's RTS (the X16's CTS) off, so a program turns the

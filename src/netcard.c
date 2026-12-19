@@ -57,7 +57,12 @@ typedef struct {
     char name[264];
 } connection;
 static connection connections[CONNECTIONS];
-static unsigned connection_count, flow, transmit_left;
+static unsigned connection_count, flow;
+// ZiModem 4.0.2/4.0.3 doTransmitCommand collects the complete serial payload
+// before calling write. Keep the existing 65535-byte command limit.
+#define TRANSMIT_MAX 65535u
+static uint8_t transmit_buffer[TRANSMIT_MAX];
+static unsigned transmit_size, transmit_received, transmit_sent;
 static int current_connection=-1, next_connection=-1;
 static unsigned long next_id;
 static bool connecting, packet_xon, extended;
@@ -105,7 +110,7 @@ static void close_connection(unsigned index) {
 static void close_connections(void) {
     if (connecting) net_socket_disconnect(connections[connection_count].socket);
     while (connection_count) close_connection(connection_count-1);
-    connecting=false; transmit_left=0; current_connection=next_connection=-1;
+    connecting=false; transmit_size=transmit_received=transmit_sent=0; current_connection=next_connection=-1;
 }
 static void modem_reset(void) {
     hangup(false);
@@ -143,7 +148,7 @@ void netcard_close(void) {
     netcard_enabled=false;
     net_socket_destroy(network); network=NULL;
     for (unsigned i=0;i<CONNECTIONS;i++) { net_socket_destroy(connections[i].socket); connections[i].socket=NULL; }
-    connection_count=0; connecting=false; current_connection=next_connection=-1;
+    connection_count=0; connecting=false; transmit_size=transmit_received=transmit_sent=0; current_connection=next_connection=-1;
     net_socket_destroy(serial_peer); serial_peer=NULL; serial_target[0]=0;
 }
 static bool rts(const uart_state *u) {
@@ -153,7 +158,8 @@ static bool cts(unsigned port) {
     if (port) return (net_socket_modem_lines(serial_peer)&0x10) && net_socket_space(serial_peer)>=16;
     // With ATF3 Zimodem leaves its RTS (our CTS) off.
     return response_count < RESPONSE_SIZE-512 && flow!=FLOW_MANUAL &&
-        (!streaming || net_socket_space(network) >= 16) && !dialing && !connecting;
+        (!streaming || net_socket_space(network) >= 16) && !dialing && !connecting &&
+        !(transmit_size && transmit_received==transmit_size);
 }
 static void update_msr(unsigned port) {
     uart_state *u=&uarts[port];
@@ -585,14 +591,19 @@ static void execute_command(void) {
             connection *c=current_connection>=0 ? &connections[current_connection] : NULL;
             if (!c || net_socket_state(c->socket)!=NET_CONNECTED) { valid=false; break; }
             if (found && value>0) {
-                if (value>65535) { valid=false; break; }
-                transmit_left=(unsigned)value; transmit_clock=0;
-                return; // OK after the last byte
+                if (value>TRANSMIT_MAX) { valid=false; break; }
+                transmit_size=(unsigned)value; transmit_received=transmit_sent=0;
+                transmit_clock=0;
+                return; // Collect the entire serial payload before writing.
             }
-            // ATT and text: the text and an end of line
-            for (;*p;p++) net_socket_write(c->socket,(unsigned char)*p);
-            net_socket_write(c->socket,13); net_socket_write(c->socket,10);
-            break;
+            // ATT and text: the text and an end of line, with the same queued
+            // write behavior. The command buffer bounds this copy.
+            transmit_received=(unsigned)strlen(p);
+            memcpy(transmit_buffer,p,transmit_received);
+            transmit_buffer[transmit_received++]=13;
+            transmit_buffer[transmit_received++]=10;
+            transmit_size=transmit_received; transmit_sent=0;
+            return;
         }
         case 'C': {
             if (!found && *p=='"') {
@@ -671,13 +682,11 @@ static bool modem_accept(uint8_t value) {
         return true;
     }
     if (dialing || listen_pending || connecting) return false;
-    if (transmit_left) {
-        // ATTn's data: every value goes through. A full queue holds the byte back;
-        // a connection that ended meanwhile loses it, and the answer is still OK.
-        connection *c=&connections[current_connection];
-        if (!net_socket_write(c->socket,value) && net_socket_state(c->socket)==NET_CONNECTED) return false;
+    if (transmit_size) {
+        // Hold the next command until the completed payload has been queued.
+        if (transmit_received==transmit_size) return false;
+        transmit_buffer[transmit_received++]=value;
         transmit_clock=0;
-        if (!--transmit_left) result(RESULT_OK);
         return true;
     }
     if (!value) return true; // the command line ignores NULs
@@ -821,16 +830,38 @@ void netcard_step(unsigned mhz,uint32_t clocks) {
             connecting=false; net_socket_disconnect(c->socket); result(RESULT_ANSWER);
         }
     }
-    if (transmit_left && (transmit_clock+=normalized)>=(uint64_t)60*8000000) {
-        transmit_left=0; result(RESULT_ERROR); // Zimodem's serial timeout: 60 s
+    if (transmit_size) {
+        if (transmit_received<transmit_size) {
+            if ((transmit_clock+=normalized)>=(uint64_t)60*8000000) {
+                // Short serial read: discard the whole payload, send nothing.
+                transmit_size=transmit_received=transmit_sent=0;
+                result(RESULT_ERROR);
+            }
+        } else {
+            // The socket worker handles host writes. Drain at most 256 bytes
+            // per step and respect the queue's backpressure.
+            net_socket *socket=current_connection>=0 ? connections[current_connection].socket : NULL;
+            unsigned budget=256;
+            if (net_socket_state(socket)==NET_CONNECTED) {
+                while (budget-- && transmit_sent<transmit_size &&
+                       net_socket_write(socket,transmit_buffer[transmit_sent]))
+                    transmit_sent++;
+            }
+            // Like ZiModem, OK acknowledges the complete serial command and
+            // attempted write, including a peer that disconnected meanwhile.
+            if (transmit_sent==transmit_size || net_socket_state(socket)!=NET_CONNECTED) {
+                transmit_size=transmit_received=transmit_sent=0;
+                result(RESULT_OK);
+            }
+        }
     }
     // Zimodem's loop sends packets while they are switched on (and the rest of
     // an XON's answer after a NO CARRIER line).
-    if (packet_xon && !connecting && !transmit_left && !streaming && !downloading &&
+    if (packet_xon && !connecting && !transmit_size && !streaming && !downloading &&
         (connection_count || flow==FLOW_MANUAL) && response_count<RESPONSE_SIZE-512)
         send_next_packet();
     bool modem_active=listening || dialing || downloading || streaming || escaped || incoming ||
-        connecting || connection_count || transmit_left;
+        connecting || connection_count || transmit_size;
     int socket_state=modem_active ? net_socket_state(network) : NET_IDLE;
     if (listen_pending && (socket_state==NET_LISTENING || socket_state==NET_CONNECTED)) {
         listen_pending=false; result(RESULT_OK);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native modem protocol contracts; fixtures never use public Internet services."""
-import ctypes, http.server, os, socket, ssl, subprocess, sys, tempfile
+import ctypes, contextlib, http.server, os, socket, ssl, subprocess, sys, tempfile
 import threading, time, unittest
 from pathlib import Path
 from test_serialcard import Card, Fixture
@@ -148,7 +148,16 @@ class Protocols(unittest.TestCase):
             # and what comes before an AT (^C)
             self.c.send(b'ATT200\rshort'+bytes(256)+b'\x03AT\r')
             self.assertEqual((self.line(),self.line()),(b'OK',b'OK'))
+            echoed=bytearray(); deadline=time.monotonic()+5
+            while len(echoed)<200 and time.monotonic()<deadline:
+                notices,packet,data=self.xon()
+                self.assertEqual(notices,[])
+                if data:
+                    self.assertEqual(packet,first&255)
+                    echoed.extend(data)
+            self.assertEqual(echoed,b'short'+bytes(195))
             self.c.send(b'ATZ\r'); self.until(b'OK\r\n')
+            self.assertIn(b'DISCONNECTED',self.c.command(b'ATC0'))
         self.multi()
         with socket.socket() as unused:
             unused.bind(('127.0.0.1',0)); refused=unused.getsockname()[1]
@@ -157,6 +166,133 @@ class Protocols(unittest.TestCase):
         with Server(echo) as three:
             self.assertEqual(self.connect(three.port),second+2) # ids count on, a failure used one
             self.c.send(b'ATH\r'); self.assertEqual(self.line(),b'OK')
+    def test_atz_discards_unread_echo(self):
+        payload=bytes(range(200))
+        sent=threading.Event(); resetting=threading.Event()
+        def echo(conn):
+            self.assertEqual(recv_exact(conn,len(payload)),payload)
+            conn.sendall(payload)
+            sent.set()
+            try:
+                self.assertEqual(conn.recv(1),b'')
+            except ConnectionResetError:
+                # Only this deliberate unread-data close may produce a reset.
+                self.assertTrue(resetting.is_set())
+        with Server(echo) as server:
+            self.multi()
+            number=self.connect(server.port)
+            self.c.send(b'ATT200\r'+payload)
+            self.assertEqual(self.line(),b'OK')
+            self.assertTrue(sent.wait(5))
+            resetting.set()
+            self.c.send(b'ATZ\r'); self.until(b'OK\r\n')
+            self.assertIn(b'DISCONNECTED',self.c.command(b'ATC0'))
+        self.multi()
+        with Server(lambda conn: self.assertEqual(conn.recv(1),b'')) as server:
+            self.assertGreater(self.connect(server.port),number)
+            self.assertTrue(self.c.command(b'ATH').endswith(b'OK\r\n'))
+
+    def test_att_timeout_discards_partial_payload(self):
+        received=threading.Event()
+        def sink(conn):
+            # The only accepted data must be the complete second command.
+            try:
+                self.assertEqual(recv_exact(conn,5),b'fresh')
+            finally:
+                received.set()
+            self.assertEqual(conn.recv(1),b'')
+        with Server(sink) as server:
+            self.multi()
+            self.connect(server.port)
+            self.c.send(b'ATT10\rabc')
+            self.c.step(61*8000000)
+            self.assertEqual(self.line(),b'ERROR')
+            self.assertTrue(self.c.command(b'AT').endswith(b'OK\r\n'))
+            self.c.send(b'ATT5\rfresh')
+            self.assertEqual(self.line(),b'OK')
+            self.assertTrue(received.wait(5))
+            self.assertTrue(self.c.command(b'ATH').endswith(b'OK\r\n'))
+
+    def test_att_large_buffer_and_backpressure(self):
+        payload=bytes(range(256))*80  # larger than the host socket's 16 KiB queue
+        received=threading.Event()
+        def sink(conn):
+            self.assertEqual(recv_exact(conn,len(payload)),payload)
+            received.set()
+            self.assertEqual(conn.recv(1),b'')
+        with Server(sink) as server:
+            self.multi()
+            self.connect(server.port)
+            self.c.send(f'ATT{len(payload)}\r'.encode()+payload)
+            self.assertEqual(self.line(),b'OK')
+            self.assertTrue(received.wait(5))
+            self.assertTrue(self.c.command(b'ATH').endswith(b'OK\r\n'))
+
+    def test_att_peer_closes_during_serial_payload(self):
+        closing=threading.Event()
+        def peer(conn):
+            self.assertTrue(closing.wait(5))
+        with Server(peer) as server:
+            self.multi()
+            self.connect(server.port)
+            self.c.send(b'ATT5\rab')
+            closing.set()
+        self.c.send(b'cde')
+        self.assertEqual(self.line(),b'OK')
+        notices=[]; deadline=time.monotonic()+5
+        while not notices and time.monotonic()<deadline:
+            notices,_,data=self.xon()
+            self.assertEqual(data,b'')
+        self.assertEqual(len(notices),1)
+        self.assertTrue(notices[0].startswith(b'NO CARRIER '))
+        self.assertTrue(self.c.command(b'ATT1').endswith(b'ERROR\r\n'))
+
+    def test_eight_slots(self):
+        def echo(conn):
+            conn.settimeout(60)
+            while True:
+                data=conn.recv(8192)
+                if not data: return
+                conn.sendall(data)
+        with contextlib.ExitStack() as stack:
+            servers=[stack.enter_context(Server(echo)) for _ in range(8)]
+            # All server accepts should complete in time for their deadline.
+            self.multi()
+            ids=[self.connect(s.port) for s in servers]
+            print("opened ids",ids,flush=True)
+            self.assertEqual(len(set(ids)),8)
+            with socket.socket() as rejected:
+                rejected.bind(("127.0.0.1",0)); rejected.listen()
+                self.c.send(f'ATC"127.0.0.1:{rejected.getsockname()[1]}"\r'.encode())
+                self.assertEqual(self.line(),b"NO ANSWER")
+            result=self.c.command(b"ATC0")
+            for i,s in zip(ids,servers):
+                self.assertIn(f"CONNECTED {i} 127.0.0.1:{s.port}".encode(),result)
+            want={i&255:bytes((k+q*17)%256 for k in range(385)) for q,i in enumerate(ids)}
+            for i in ids:
+                self.assertTrue(self.c.command(f"ATC{i}".encode()).endswith(b"OK\r\n"))
+                data=want[i&255]
+                self.c.send(f"ATT{len(data)}\r".encode()+data)
+                self.assertEqual(self.line(),b"OK")
+            got={i&255:bytearray() for i in ids}
+            deadline=time.monotonic()+30
+            while any(len(got[i])<len(want[i]) for i in got) and time.monotonic()<deadline:
+                notices,number,data=self.xon()
+                self.assertEqual(notices,[])
+                if data:
+                    self.assertIn(number,got)
+                    got[number].extend(data)
+                    self.assertTrue(want[number].startswith(got[number]))
+            self.assertEqual(got,want)
+            for i in ids:
+                self.assertTrue(self.c.command(f"ATH{i}".encode()).endswith(b"OK\r\n"))
+            print("all eight distinct 385-byte payloads matched",flush=True)
+        # Reconnect after closing all eight
+        with Server(echo) as s:
+            number=self.connect(s.port)
+            self.assertGreater(number,ids[-1])
+            self.assertTrue(self.c.command(f"ATH{number}".encode()).endswith(b"OK\r\n"))
+
     def test_wifi_mock_and_status(self):
         self.assertIn(b'MOCK',self.c.command(b'ATW'))
         result=self.c.command(b'ATW"MY TEST,never-stored-password"')
