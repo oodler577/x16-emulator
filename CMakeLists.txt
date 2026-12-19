@@ -219,6 +219,14 @@ endif()
 
 # --- Main Executable Target ---
 add_executable(x16emu ${X16_SOURCES})
+option(FIRMWARE_IEC_RESEARCH "Build isolated Linux firmware IEC diagnostic" OFF)
+if(FIRMWARE_IEC_RESEARCH)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "Firmware IEC research is Linux-only")
+    endif()
+    target_compile_definitions(x16emu PRIVATE FIRMWARE_IEC_RESEARCH)
+    target_sources(x16emu PRIVATE src/iec_firmware_probe.c)
+endif()
 
 # Ensure the Python script runs before compiling x16emu
 add_dependencies(x16emu gen_cpu_tables)

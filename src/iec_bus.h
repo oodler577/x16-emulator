@@ -9,6 +9,9 @@
 typedef enum {
     IEC_BUS_1541,
     IEC_BUS_MEATLOAF,
+#ifdef FIRMWARE_IEC_RESEARCH
+    IEC_BUS_FIRMWARE_PROBE,
+#endif
     IEC_BUS_COUNT
 } iec_endpoint;
 

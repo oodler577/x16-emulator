@@ -110,3 +110,96 @@ Do not use a coarse grant to hide an edge or change its emulated time.
 
 Reference native preview remains a separate backend, and its firmware image
 control must not be enabled until these runtime gates pass.
+
+## Dec 19 continuation: actual IEC bytes
+
+The standalone IEC master now implements standard serial LISTEN/TALK,
+secondary addressing, EOI, UNLISTEN/UNTALK and channel close. With the
+unmodified firmware image named above it passed:
+
+| Operation | Result |
+| --- | --- |
+| Device 8, channel 15 | 34 bytes, `73,MEATLOAF CBM 20261218.23,00,00` + CR |
+| Device 8, channel 0, `$` | 671 bytes, 21 complete directory records |
+| Device 8, channel 0, `WEDGE` | 297 bytes, exact match to the PRG in the pinned firmware source |
+
+WEDGE SHA-256:
+`566099b5d4ebac4ebf480062728f64d6ec7bb00a7fd4f07434ac124528776301`.
+The PRG transfer alone took 11.93 seconds wall time for .508 seconds of
+firmware time, including open, read, EOI and close. It was verified as data,
+not executed. It is not an X16 application.
+
+Reproduce with owned local copies of esp-emu, the original release ZIP and
+the source PRG. Use a new log/output path for each run.
+
+```sh
+python3 tools/probe_meatloaf_firmware.py \
+  --esp-emu /path/to/esp-emu --image /path/to/meatloaf.zip \
+  --log /tmp/firmware-iec.log --iec-prg WEDGE /path/to/WEDGE.prg
+```
+
+### Stock R49 proof of communication
+
+An intentionally slow, **Linux-only headless research endpoint** is
+compiled only with `-DFIRMWARE_IEC_RESEARCH=ON`. It is not a frontend feature,
+not an alternate spelling of `-meatloaf`, and not a Windows or production
+runtime. The normal default build excludes it entirely. It accepts only
+a supervised pipe connection and no other IEC/HostFS/SD/serial backend.
+The Python supervisor owns esp-emu, the temporary flash image, its
+loopback socket, the timeout and both child processes. Networking is
+restricted and flash is discarded after each run.
+
+```sh
+cmake -S . -B build-firmware-research \
+  -DFIRMWARE_IEC_RESEARCH=ON -DENABLE_FLUIDSYNTH=OFF \
+  -DENABLE_LTO=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-firmware-research -j4
+python3 tools/run_x16_firmware_probe.py \
+  --esp-emu /path/to/esp-emu --image /path/to/meatloaf.zip \
+  --x16emu build-firmware-research/x16emu --rom /path/to/r49-rom.bin \
+  --mhz 8 --timeout 120 --output /tmp/r49-firmware-status
+```
+
+The guest is stock R49 BASIC, using OPEN/GET#/CLOSE on device 8, channel 15.
+Its normal autoboot probe for AUTOBOOT.X16 clears the original 73 status,
+so the BASIC program observes the **real** firmware response
+`00, OK,00,00` followed by its own FIRMWARE-DONE marker. At 8 MHz this
+passed. No status or directory data is fabricated by the supervisor.
+
+At 2 MHz the R49 guest stalled early in the autoboot transaction. The
+captured host/firmware trace shows much longer host holds and a short
+firmware data pulse. Timing/protocol negotiation must be investigated;
+a slower guest is not assumed to be a compatible guest. A full root
+directory LOAD at 8 MHz progressed through entries but did not complete
+within the 300-second wall timeout (789,726 exchanges, 11,332 observed
+firmware edges, 1.140248 seconds of virtual time). A second run using
+`--filtered-directory` **passed**: stock R49 loaded `"$:WEDGE"` and LIST
+printed the MEATLOAF CBM header, WEDGE PRG, 2.39 MBYTES FREE and READY.
+The guest completed after 599,519 exchanges, 3,278 observed firmware edges,
+1.154469 seconds of virtual time and 236.49 seconds of wall time.
+The filtered transfer establishes real guest directory compatibility over
+standard IEC at 8 MHz, but not a complete unfiltered guest listing or
+guest PRG load. For a repeat, append `--filtered-directory` and use
+`--timeout 360` and a fresh output directory.
+
+The endpoint advances from first ATN, accumulates X16 cycles into
+nanoseconds, passes host changes on instruction boundaries, and samples
+firmware CLK/DATA on guest VIA reads. It does not model continuous time
+during ROM boot, asynchronous interrupts, RESET after activation, SRQ,
+full 1571 fast serial or bus-accurate sub-instruction events. The trace
+preserves observed co-simulator edge timestamps. Synchronous supervised
+pipe exchanges intentionally stall the headless guest and are unsuitable
+for an interactive emulator. Do not expose this mode in the launcher.
+
+Native Meatloaf HTTP, local files, ML codes, TCP/Telnet/UDP, SRQ and the
+native X16 terminal remain available with research compiled but not
+selected. Native regression tests passed in the research build at 2 and
+8 MHz. The default build also compiled with research OFF and passed the
+native same-session regression. Invalid, unsupervised and mixed-backend
+research invocations were rejected.
+
+Next gates: resolve 2 MHz negotiation against an actual hardware trace,
+improve the reference lockstep throughput without skipping guest-visible
+edges, implement continuous-time/reset and SRQ/fast-serial semantics, then
+test original firmware network/ML/PRG operations and build a Windows
+runtime. Native remains the normal launcher option until those pass.

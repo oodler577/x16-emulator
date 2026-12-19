@@ -11,3 +11,5 @@ src/x16edit_E_labels.h
 /build-*/
 /dump*.bin
 /tests/__pycache__/
+
+/tools/__pycache__/

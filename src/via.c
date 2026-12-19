@@ -7,6 +7,9 @@
 #include "memory.h"
 #include "serial.h"
 #include "iec_bus.h"
+#ifdef FIRMWARE_IEC_RESEARCH
+#include "iec_firmware_probe.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -277,7 +280,10 @@ via1_read(uint8_t reg, bool debug)
 	// overrides them with their input values based on current DDR bits
 	switch (reg) {
 		case 0: // PB
-			if (!debug) via_clear_prb_irqs(&via[0]);
+#ifdef FIRMWARE_IEC_RESEARCH
+            if (!debug && iec_bus_present(IEC_BUS_FIRMWARE_PROBE)) iec_firmware_probe_before_read();
+#endif
+            if (!debug) via_clear_prb_irqs(&via[0]);
             {
                 uint8_t input = (via[0].registers[11] & 2) ? via[0].pb_latch : via1_pb_input();
                 return (~via[0].registers[2] & input) |

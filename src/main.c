@@ -27,6 +27,9 @@
 #include "serial.h"
 #include "iec_drive.h"
 #include "iec_bus.h"
+#ifdef FIRMWARE_IEC_RESEARCH
+#include "iec_firmware_probe.h"
+#endif
 #include "meatloaf_device.h"
 #include "i2c.h"
 #include "rtc.h"
@@ -437,6 +440,9 @@ usage()
 	printf("-iec-srq  Enable IEC service request input on VIA1 CB1.\n");
 	printf("-meatloaf-readonly  Disable local and HTTP writes.\n");
 	printf("-iec-trace <new-csv-file>\n");
+#ifdef FIRMWARE_IEC_RESEARCH
+	printf("-research-firmware-iec  Supervised headless diagnostic ONLY (not a usable firmware backend).\n");
+#endif
 	printf("\tRecord IEC transitions in X16 clock cycles.\n");
 	printf("-hostfsdev <unit>\n");
 	printf("\tSet the HostFS IEEE device number. Range 8-31. Default: %d.\n", ieee_unit);
@@ -645,6 +651,9 @@ main(int argc, char **argv)
 	bool serialcard_requested = false;
 	bool calypso_requested = false;
 	unsigned iec_unit = 0, meatloaf_unit = 10;
+#ifdef FIRMWARE_IEC_RESEARCH
+    bool firmware_probe = false;
+#endif
 	bool meatloaf = false, meatloaf_readonly = false, meatloaf_unit_set = false;
 	const char *meatloaf_root = NULL, *meatloaf_url = NULL;
 	const char *iec_model = NULL, *iec_rom = NULL, *iec_image = NULL;
@@ -1096,7 +1105,12 @@ main(int argc, char **argv)
 			argc--;
 			argv++;
 			set_system_time = true;
-		} else if (!strcmp(argv[0], "-meatloaf")) {
+#ifdef FIRMWARE_IEC_RESEARCH
+        } else if (!strcmp(argv[0], "-research-firmware-iec")) {
+            firmware_probe = true;
+            argc--; argv++;
+#endif
+        } else if (!strcmp(argv[0], "-meatloaf")) {
             if (meatloaf) usage();
             meatloaf = true;
             argc--; argv++;
@@ -1312,6 +1326,17 @@ main(int argc, char **argv)
         fprintf(stderr, "IEC: ROM-backed writeback currently requires -mhz 2; at 8 MHz R49 can report success for a truncated file.\n");
         return 1;
     }
+#ifdef FIRMWARE_IEC_RESEARCH
+    if (firmware_probe) {
+        if (!no_ieee_intercept || using_hostfs || sdcard_path || prg_path || iec_model ||
+            meatloaf || has_serial || iec_srq_enabled || iec_trace || nvram_path ||
+            serialcard_requested || calypso_requested || (MHZ != 2 && MHZ != 8) ||
+            !iec_firmware_probe_attach()) {
+            fputs("Firmware research IEC requires supervised dummy video, -nohostfs, 2/8 MHz, and no other devices.\n", stderr);
+            return 1;
+        }
+    }
+#endif
 	if (iec_model) {
 		if ((iec_unit == 8 && sdcard_path) ||
 		    (iec_unit == ieee_unit && (hostfs_set || prg_path))) {

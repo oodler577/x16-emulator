@@ -7,6 +7,9 @@
 #include "meatloaf_device.h"
 #include "serial.h"
 #include "via.h"
+#ifdef FIRMWARE_IEC_RESEARCH
+#include "iec_firmware_probe.h"
+#endif
 
 bool iec_enabled, iec_srq_enabled;
 static bool srq_high = true;
@@ -112,12 +115,18 @@ void iec_reset(void)
     resolve();
     if (iec_bus_present(IEC_BUS_1541)) iec_drive_reset();
     if (iec_bus_present(IEC_BUS_MEATLOAF)) meatloaf_reset();
+#ifdef FIRMWARE_IEC_RESEARCH
+    if (iec_bus_present(IEC_BUS_FIRMWARE_PROBE)) iec_firmware_probe_reset();
+#endif
 }
 
 void iec_step(unsigned clocks, unsigned host_mhz)
 {
     if (!iec_enabled || !host_mhz) return;
     trace_bus(trace_cycles);
+#ifdef FIRMWARE_IEC_RESEARCH
+    if (iec_bus_present(IEC_BUS_FIRMWARE_PROBE)) iec_firmware_probe_step(clocks, host_mhz);
+#endif
     cycle_credit += clocks;
     // IEC peripheral time is 1 MHz, independent of the X16 CPU setting.
     while (cycle_credit >= host_mhz) {
