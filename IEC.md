@@ -110,7 +110,7 @@ implemented. Selecting a .bin without that capability would be misleading.
 - The native mode is disabled unless requested and native builds only.
 
 Stock R49 guest validation (Linux and CI Windows):
-    
+
     python3 tests/test_meatloaf.py --emulator build/x16emu --rom /path/to/rom.bin
 
 For 1541 coexistence, use a locally supplied drive DOS ROM, attach an
