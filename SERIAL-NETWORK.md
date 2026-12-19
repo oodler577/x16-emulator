@@ -3,6 +3,8 @@
 `master` mirrors X16Community's upstream master. `serial-network` carries the
 optional serial/network card and host bridge. No upstream PR has been submitted.
 
+[Commodore IEC disk drive setup](IEC.md) covers the optional ROM-backed drive and D64 images.
+
 ## Calypso networking
 
 Enable Calypso with `-calypsocard`. The same x16emu executable accepts

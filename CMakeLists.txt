@@ -180,6 +180,7 @@ set(X16_SOURCES
     src/rtc.c
     src/via.c
     src/serial.c
+    src/iec_drive.c
     src/ieee.c
     src/vera_spi.c
     src/calypso.c
