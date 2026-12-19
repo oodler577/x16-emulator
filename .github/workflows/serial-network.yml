@@ -1,7 +1,7 @@
 name: Serial Network
 on:
   push:
-    branches: [serial-network, serial-network-draft/**]
+    branches: [serial-network, serial-network-iec-meatloaf, serial-network-draft/**]
     tags: [serial-network-v*]
   pull_request:
     paths:
@@ -9,6 +9,8 @@ on:
       - 'src/net_socket.*'
       - 'src/net_serial.*'
       - 'src/calypso.*'
+      - 'src/iec_*'
+      - 'src/meatloaf_*'
       - 'src/vera_spi.*'
       - 'demos/**'
       - 'packaging/**'
@@ -48,6 +50,11 @@ jobs:
           cmp tests/serialcard_guest.bin build/serialcard_guest.bin
       - name: Fetch matching test ROM
         run: python3 tests/fetch_test_rom.py
+      - name: IEC bus and native Meatloaf guest tests
+        run: |
+          set -o pipefail
+          build/iec_bus_test
+          python3 tests/test_meatloaf.py --emulator build/x16emu --rom build/test-rom.bin | tee build/meatloaf.log
       - name: End-to-end emulated CPU to host TCP
         run: |
           set -o pipefail
@@ -118,6 +125,11 @@ jobs:
           python tests/test_serialcard.py build/libserialcard_test.dll | tee build/serialcard.tap
       - name: Fetch matching test ROM
         run: python tests/fetch_test_rom.py
+      - name: Windows IEC bus and native Meatloaf guest tests
+        run: |
+          set -o pipefail
+          build/iec_bus_test.exe
+          python tests/test_meatloaf.py --emulator build/x16emu.exe --rom build/test-rom.bin | tee build/meatloaf.log
       - name: Windows modem protocols
         run: |
           set -o pipefail

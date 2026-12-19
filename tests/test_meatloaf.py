@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Native IEC Meatloaf compatibility tests with stock R49 and loopback HTTP."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+from test_iec_drive import marker, run
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("emulator", "rom"):
+        parser.add_argument("--" + name, required=True, type=lambda val: str(Path(val).resolve()))
+    a = parser.parse_args()
+    data = marker("MEATLOAF-MARKER")
+    remote = marker("HTTP-PRG-MARKER")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle_request(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests.append((self.command, self.path.lower(), body, self.headers.get("Content-Type")))
+            result = remote if self.path.lower() == "/hello.prg" else b"abc123"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(result)
+        do_GET = do_POST = do_PUT = do_HEAD = handle_request
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"HTTP://127.0.0.1:{server.server_port}"
+    try:
+        with tempfile.TemporaryDirectory(prefix="x16-meatloaf-") as td:
+            work = Path(td)
+            (work / "hello.prg").write_bytes(data)
+            for mhz in ("2", "8"):
+                opts = ["-mhz", mhz, "-meatloaf", "-meatloaf-root", str(work),
+                        "-serialcard", "-calypsocard"]
+                (work / "copy.prg").unlink(missing_ok=True)
+                run(a, work, opts, 'LOAD"HELLO.PRG",10\nRUN\nSAVE"COPY.PRG",10\nPRINT "LOCAL-DONE"\n',
+                    [b"MEATLOAF-MARKER", b"LOCAL-DONE"])
+                assert (work / "copy.prg").read_bytes() == data
+                print(f"ok - {mhz} MHz native IEC local LOAD/SAVE exact PRG", flush=True)
+                run(a, work, opts, f'LOAD"{url}/HELLO.PRG",10\nRUN\n', [b"HTTP-PRG-MARKER"])
+                run(a, work, opts, f'LOAD"HELLO.PRG",10\nSAVE"{url}/SAVE",10\nPRINT "POST-DONE"\n', [b"POST-DONE"])
+                assert ("POST", "/save", data, "application/octet-stream") in requests
+                print(f"ok - {mhz} MHz HTTP LOAD and raw SAVE POST", flush=True)
+                for method in ("POST", "PUT"):
+                    run(a, work, opts,
+                        f'10 OPEN 2,10,2,"{url}/API"\n'
+                        f'20 PRINT#2,"M {method}":PRINT#2,"H CONTENT-TYPE: APPLICATION/X-WWW-FORM-URLENCODED"\n'
+                        '30 PRINT#2,"B NAME=TEST":PRINT#2,"B+ &X=2":PRINT#2,"S":PRINT#2,"STATUS":S$=""\n'
+                        '40 GET#2,A$:S$=S$+A$:IF ST=0 THEN 40\n'
+                        '50 PRINT "CODE=";S$:PRINT#2,"R-B"\n'
+                        '60 GET#2,A$:PRINT ASC(A$+CHR$(0));:IF ST=0 THEN 60\n'
+                        '70 PRINT "FULL-DONE":CLOSE 2\nRUN\n',
+                        [b"CODE=200", b"97\x1d 98\x1d 99\x1d 49\x1d 50\x1d 51\x1d", b"FULL-DONE"])
+                    assert (method, "/api", b"name=test&x=2", "application/x-www-form-urlencoded") in requests
+                print(f"ok - {mhz} MHz full-mode POST/PUT body append, status and raw response", flush=True)
+            before = len(requests)
+            run(a, work, ["-meatloaf", "-meatloaf-root", str(work), "-meatloaf-readonly"],
+                f'LOAD"HELLO.PRG",10\nSAVE"{url}/DENIED",10\nPRINT"DENIED-DONE"\n', [b"DENIED-DONE"])
+            assert len(requests) == before
+            print("ok - read-only blocks simple HTTP writes", flush=True)
+            env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+            for options in (["-meatloaf-device", "10"], ["-meatloaf", "-meatloaf-device", "8"],
+                            ["-meatloaf", "-serial"]):
+                cp = subprocess.run([a.emulator, "-rom", a.rom, *options], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
+                assert cp.returncode != 0, cp.stdout
+            print("ok - reject orphan option, HostFS ID collision and legacy serial conflict", flush=True)
+    finally:
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

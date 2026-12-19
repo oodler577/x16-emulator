@@ -180,6 +180,9 @@ set(X16_SOURCES
     src/rtc.c
     src/via.c
     src/serial.c
+    src/meatloaf_device.cpp
+    src/meatloaf_iec.c
+    src/iec_bus.c
     src/iec_drive.c
     src/ieee.c
     src/vera_spi.c
@@ -380,11 +383,18 @@ endif()
 # Native host protocols. curl performs HTTP/FTP/Gopher and verified TLS;
 # libssh2 supplies a password-authenticated interactive SSH channel.
 if(NOT EMSCRIPTEN)
+    find_package(Threads REQUIRED)
     find_package(CURL REQUIRED)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(LIBSSH2 REQUIRED IMPORTED_TARGET libssh2)
-    target_link_libraries(x16emu PRIVATE CURL::libcurl PkgConfig::LIBSSH2)
+    target_link_libraries(x16emu PRIVATE CURL::libcurl PkgConfig::LIBSSH2 Threads::Threads)
     if(BUILD_SERIALCARD_TESTS)
         target_link_libraries(serialcard_test PRIVATE CURL::libcurl PkgConfig::LIBSSH2)
     endif()
+endif()
+
+# Shared IEC resolver test, independent of host ROM and frontend.
+if(BUILD_SERIALCARD_TESTS AND NOT EMSCRIPTEN)
+    add_executable(iec_bus_test tests/iec_bus_test.c src/iec_bus.c)
+    target_include_directories(iec_bus_test PRIVATE src)
 endif()

@@ -259,3 +259,7 @@ To update the upstream base, fetch `upstream`, fast-forward `master` to
 `upstream/master`, push `master`, then merge it into `serial-network` and rerun
 both native CI jobs. Feature commits belong only on `serial-network`. Publish a
 `serial-network-v*` tag to build, test and release Windows/Linux release assets.
+
+The experimental IEC overlay also provides the native Meatloaf compatibility
+device and the ROM-backed 1541 family. See [IEC.md](IEC.md) for command
+line options, tested firmware reference, limitations and drive allocation.

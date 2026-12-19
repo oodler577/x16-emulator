@@ -3,12 +3,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <inttypes.h>
 
 #define CHIPS_IMPL
 #include "extern/chips/m6502.h"
 #include "extern/chips/m6522.h"
 #include "iec_drive.h"
+#include "iec_bus.h"
 #include "serial.h"
 
 enum { TRACKS = 40, TRACK_BYTES = 7692, SECTOR_BYTES = 256 };
@@ -24,21 +24,17 @@ static struct {
     uint8_t rom[0x4000], ram[0x800];
     uint8_t track[TRACKS][TRACK_BYTES];
     unsigned tracks, halftrack, position, phase, bit_clock;
-    unsigned bit_count, shift, cycle_credit, unit;
+    unsigned bit_count, shift, unit;
     unsigned write_count;
     uint8_t write_byte;
     uint8_t disk_byte;
     bool sync, byte_ready;
 } drive;
 
-bool iec_enabled;
 static uint8_t *disk_image;
 static size_t disk_size;
 static const char *writeback_path;
 static bool dirty_track[TRACKS];
-static FILE *trace;
-static uint64_t trace_cycles;
-static unsigned last_lines;
 
 static unsigned
 zone(unsigned track)
@@ -115,7 +111,7 @@ read_d64(const char *path)
 bool
 iec_attach(const char *model, unsigned unit, const char *rom, const char *image)
 {
-    if (iec_enabled || (strcmp(model, "1541") && strcmp(model, "1541-II")) ||
+    if (iec_bus_present(IEC_BUS_1541) || (strcmp(model, "1541") && strcmp(model, "1541-II")) ||
         unit < 8 || unit > 11) {
         fprintf(stderr, "IEC: specify one 1541 or 1541-II on device 8 through 11\n");
         return false;
@@ -131,39 +127,19 @@ iec_attach(const char *model, unsigned unit, const char *rom, const char *image)
     if (!read_d64(image)) return false;
     drive.unit = unit;
     drive.halftrack = 36;
-    iec_enabled = true;
-    return true;
-}
-
-bool
-iec_open_trace(const char *path)
-{
-    trace = fopen(path, "wx");
-    if (!trace) {
-        perror(path);
-        return false;
-    }
-    setvbuf(trace, NULL, _IOLBF, 0);
-    last_lines = 0xff;
-    fputs("x16_cycles,atn,clk,data,reset,srq\n", trace);
-    return true;
+    return iec_bus_register(IEC_BUS_1541);
 }
 
 void
-iec_reset(void)
+iec_drive_reset(void)
 {
-    if (!iec_enabled) return;
-    if (trace) fprintf(trace, "%" PRIu64 ",1,1,1,0,1\n", trace_cycles);
-    last_lines = 0xff;
     drive.pins = m6502_init(&drive.cpu, &(m6502_desc_t){0});
     m6522_init(&drive.bus_via);
     m6522_init(&drive.disk_via);
-    drive.bit_count = drive.shift = drive.bit_clock = drive.cycle_credit = 0;
+    drive.bit_count = drive.shift = drive.bit_clock = 0;
     drive.sync = drive.byte_ready = false;
     drive.write_count = 0;
-    serial_port.in.atn = 0;
-    serial_port.in.clk = serial_port.in.data = 1;
-    serial_port.out.clk = serial_port.out.data = 1;
+    iec_bus_lines(IEC_BUS_1541, true, true);
 }
 
 static void
@@ -231,8 +207,8 @@ disk_tick(void)
     }
 }
 
-static void
-drive_tick(void)
+void
+iec_drive_tick(void)
 {
     disk_tick();
     uint64_t pins = m6502_tick(&drive.cpu, drive.pins);
@@ -269,35 +245,10 @@ drive_tick(void)
     }
 
     uint8_t outputs = drive.bus_via.pb.outr & drive.bus_via.pb.ddr;
-    serial_port.out.clk = !(outputs & 0x08);
-    serial_port.out.data = !(outputs & 0x02) && (!!(outputs & 0x10) == atn);
+    iec_bus_lines(IEC_BUS_1541, !(outputs & 0x08),
+                  !(outputs & 0x02) && (!!(outputs & 0x10) == atn));
     drive.pins = pins & ~M6502_IRQ;
     if ((serial | disk) & M6522_IRQ) drive.pins |= M6502_IRQ;
-}
-
-static void
-trace_bus(uint64_t timestamp)
-{
-    if (!trace) return;
-    unsigned lines = (!serial_port.in.atn << 2) |
-                     (serial_port_read_clk() << 1) | serial_port_read_data();
-    if (lines == last_lines) return;
-    last_lines = lines;
-    fprintf(trace, "%" PRIu64 ",%u,%u,%u,1,1\n", timestamp,
-            (lines >> 2) & 1, (lines >> 1) & 1, lines & 1);
-}
-
-void
-iec_step(unsigned clocks, unsigned host_mhz)
-{
-    trace_bus(trace_cycles);
-    drive.cycle_credit += clocks;
-    while (drive.cycle_credit >= host_mhz) {
-        drive.cycle_credit -= host_mhz;
-        drive_tick();
-        trace_bus(trace_cycles + clocks - drive.cycle_credit);
-    }
-    trace_cycles += clocks;
 }
 
 void
@@ -374,12 +325,8 @@ collect_sectors(unsigned number)
 }
 
 bool
-iec_close(void)
+iec_drive_close(void)
 {
-    if (trace) {
-        fclose(trace);
-        trace = NULL;
-    }
     bool saved = true;
     if (writeback_path) {
         for (unsigned track = 1; track <= drive.tracks; track++) collect_sectors(track);

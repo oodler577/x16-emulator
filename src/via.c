@@ -6,7 +6,7 @@
 #include "i2c.h"
 #include "memory.h"
 #include "serial.h"
-#include "iec_drive.h"
+#include "iec_bus.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>

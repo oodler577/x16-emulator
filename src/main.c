@@ -26,6 +26,8 @@
 #include "via.h"
 #include "serial.h"
 #include "iec_drive.h"
+#include "iec_bus.h"
+#include "meatloaf_device.h"
 #include "i2c.h"
 #include "rtc.h"
 #include "smc.h"
@@ -426,7 +428,12 @@ usage()
 	printf("-iec <device> <1541|1541-II> <drive-rom> <d64>\n");
 	printf("\tAttach a ROM-backed Commodore IEC drive. D64 is write-protected by default.\n");
 	printf("-iec-writeback <new-d64>\n");
-	printf("\tEnable disk writes and save a separate D64 on clean exit.\n");
+	printf("\tEnable disk writes at -mhz 2 and save a separate D64 on clean exit.\n");
+	printf("-meatloaf [native IEC HTTP and local file device]\n");
+	printf("-meatloaf-device <8-15>  Default 10.\n");
+	printf("-meatloaf-root <directory>  Explicit local file root.\n");
+	printf("-meatloaf-url <http(s) URL>  Initial network directory.\n");
+	printf("-meatloaf-readonly  Disable local and HTTP writes.\n");
 	printf("-iec-trace <new-csv-file>\n");
 	printf("\tRecord IEC transitions in X16 clock cycles.\n");
 	printf("-hostfsdev <unit>\n");
@@ -635,7 +642,9 @@ main(int argc, char **argv)
 	const char *audio_dev_name = NULL;
 	bool serialcard_requested = false;
 	bool calypso_requested = false;
-	unsigned iec_unit = 0;
+	unsigned iec_unit = 0, meatloaf_unit = 10;
+	bool meatloaf = false, meatloaf_readonly = false, meatloaf_unit_set = false;
+	const char *meatloaf_root = NULL, *meatloaf_url = NULL;
 	const char *iec_model = NULL, *iec_rom = NULL, *iec_image = NULL;
 	const char *iec_trace = NULL, *iec_writeback = NULL;
 	uint16_t serialcard_address = 0x9fe0;
@@ -1085,7 +1094,26 @@ main(int argc, char **argv)
 			argc--;
 			argv++;
 			set_system_time = true;
-		} else if (!strcmp(argv[0], "-iec")) {
+		} else if (!strcmp(argv[0], "-meatloaf")) {
+            if (meatloaf) usage();
+            meatloaf = true;
+            argc--; argv++;
+        } else if (!strcmp(argv[0], "-meatloaf-device")) {
+            if (argc < 2 || meatloaf_unit_set) usage();
+            char *end;
+            long unit = strtol(argv[1], &end, 10);
+            if (*end || unit < 8 || unit > 15) usage();
+            meatloaf_unit = (unsigned)unit;
+            meatloaf_unit_set = true;
+            argc -= 2; argv += 2;
+        } else if (!strcmp(argv[0], "-meatloaf-root") || !strcmp(argv[0], "-meatloaf-url")) {
+            if (argc < 2 || argv[1][0] == '-') usage();
+            const char **option = !strcmp(argv[0], "-meatloaf-root") ? &meatloaf_root : &meatloaf_url;
+            if (*option) usage();
+            *option = argv[1]; argc -= 2; argv += 2;
+        } else if (!strcmp(argv[0], "-meatloaf-readonly")) {
+            meatloaf_readonly = true; argc--; argv++;
+        } else if (!strcmp(argv[0], "-iec")) {
 			if (argc < 5 || iec_model) usage();
 			char *end;
 			long unit = strtol(argv[1], &end, 10);
@@ -1268,10 +1296,16 @@ main(int argc, char **argv)
 		}
 	}
 
-	if (((iec_trace || iec_writeback) && !iec_model) || (iec_model && has_serial)) {
-		fprintf(stderr, "IEC: use -iec-trace and -iec-writeback with -iec, and use only one of -serial and -iec.\n");
+	if ((iec_trace && !iec_model && !meatloaf) || (iec_writeback && !iec_model) ||
+        ((iec_model || meatloaf) && has_serial) ||
+        (!meatloaf && (meatloaf_unit_set || meatloaf_root || meatloaf_url || meatloaf_readonly))) {
+        fprintf(stderr, "IEC: invalid peripheral options or legacy -serial conflict.\n");
 		return 1;
 	}
+	if (iec_writeback && MHZ != 2) {
+        fprintf(stderr, "IEC: ROM-backed writeback currently requires -mhz 2; at 8 MHz R49 can report success for a truncated file.\n");
+        return 1;
+    }
 	if (iec_model) {
 		if ((iec_unit == 8 && sdcard_path) ||
 		    (iec_unit == ieee_unit && (hostfs_set || prg_path))) {
@@ -1282,8 +1316,7 @@ main(int argc, char **argv)
 			no_ieee_intercept = true;
 			using_hostfs = false;
 		}
-		if (!iec_attach(iec_model, iec_unit, iec_rom, iec_image) ||
-		    (iec_trace && !iec_open_trace(iec_trace))) return 1;
+		if (!iec_attach(iec_model, iec_unit, iec_rom, iec_image)) return 1;
 		if (iec_writeback) {
 			FILE *existing = fopen(iec_writeback, "rb");
 			if (existing) {
@@ -1296,6 +1329,21 @@ main(int argc, char **argv)
 		fprintf(stderr, "IEC: %s on device %u, %s image %s\n",
 		        iec_model, iec_unit, iec_writeback ? "writable copy of" : "write-protected", iec_image);
 	}
+
+    if (meatloaf) {
+        if ((iec_model && meatloaf_unit == iec_unit) ||
+            (sdcard_path && meatloaf_unit == 8) ||
+            (meatloaf_unit == ieee_unit && (using_hostfs || prg_path))) {
+            fprintf(stderr, "Meatloaf: device %u conflicts with IEC, SD, HostFS or PRG autoload. Choose another ID or disable HostFS.\n", meatloaf_unit);
+            return 1;
+        }
+        if (!meatloaf_attach(meatloaf_unit, meatloaf_root, meatloaf_url, meatloaf_readonly)) {
+            fprintf(stderr, "Meatloaf: cannot attach native device; check local root, URL and platform.\n");
+            return 1;
+        }
+        fprintf(stderr, "Meatloaf: native IEC device %u%s\n", meatloaf_unit, meatloaf_readonly ? " (read-only)" : "");
+    }
+    if (iec_trace && !iec_open_trace(iec_trace)) { iec_close(); return 1; }
 
 	if (using_hostfs && !audio_buffers_set) {
 #ifdef __EMSCRIPTEN__
