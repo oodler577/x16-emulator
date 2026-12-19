@@ -18,6 +18,10 @@ def main():
     a = parser.parse_args()
     data = marker("MEATLOAF-MARKER")
     remote = marker("HTTP-PRG-MARKER")
+    directory = marker("DIRECTORY-FIXTURE")
+    now = marker("SERVER-TIME-FIXTURE")
+    hello = marker("FOLLOWUP-HELLO-FIXTURE")
+    comma = marker("COMMA-URL-FIXTURE")
     requests = []
     aliases = {"example": "/archive", "demoprg": "/hello.prg", "$": "/archive"}
 
@@ -34,7 +38,15 @@ def main():
                     self.send_header("Location", target)
                 self.end_headers()
                 return
-            result = remote if self.path.lower() in ("/hello.prg", "/archive/hello.prg", "/archive/sub/hello.prg", "/archive") else b"abc123"
+            routes = {
+                "/conference.cgi": directory,
+                "/conference.cgi/now.prg": now,
+                "/conference.cgi/hello.prg": hello,
+                "/ml/l,.php": comma,
+            }
+            result = routes.get(self.path.lower())
+            if result is None:
+                result = remote if self.path.lower() in ("/hello.prg", "/archive/hello.prg", "/archive/sub/hello.prg", "/archive") else b"abc123"
             self.send_response(200)
             self.send_header("Content-Length", str(len(result)))
             self.end_headers()
@@ -69,6 +81,25 @@ def main():
                 run(a, work, opts + ["-meatloaf-url", "ML:EXAMPLE"], 'LOAD"HELLO.PRG",10\nRUN\n', [b"HTTP-PRG-MARKER"])
                 run(a, work, opts, 'LOAD"ML:$",10\nRUN\n', [b"HTTP-PRG-MARKER"])
                 print(f"ok - {mhz} MHz ML direct, path, CD mount, startup mount and root listing request", flush=True)
+                # Reproduce an interactive mounted-disk session. A one-off
+                # absolute URL (including a literal comma) or short code must
+                # never change the mounted conference directory.
+                before = len(requests)
+                run(a, work, opts + ["-meatloaf-url", url.lower() + "/conference.cgi"],
+                    'LOAD"$",10\nLIST\nLOAD"NOW.PRG",10\nRUN\n'
+                    'LOAD"HELLO.PRG",10\nRUN\n'
+                    f'LOAD"{url}/ML/L,.PHP",10\nRUN\n'
+                    'LOAD"ML:DEMOPRG",10\nRUN\n'
+                    'LOAD"HELLO.PRG",10\nRUN\nLOAD"$",10\nLIST\nPRINT"SESSION-";"DONE"\n',
+                    [b"DIRECTORY-FIXTURE", b"SERVER-TIME-FIXTURE",
+                     b"FOLLOWUP-HELLO-FIXTURE", b"COMMA-URL-FIXTURE", b"HTTP-PRG-MARKER",
+                     b"SESSION-DONE"])
+                paths = [path for method, path, _, _ in requests[before:] if method == "GET"]
+                assert paths == ["/conference.cgi", "/conference.cgi/now.prg",
+                                 "/conference.cgi/hello.prg", "/ml/l,.php",
+                                 "/resolve?demoprg", "/hello.prg",
+                                 "/conference.cgi/hello.prg", "/conference.cgi"], paths
+                print(f"ok - {mhz} MHz same-session directory, NOW, relative LOAD, comma URL, ML and return to mount", flush=True)
                 for method in ("POST", "PUT"):
                     run(a, work, opts,
                         f'10 OPEN 2,10,2,"{url}/API"\n'
