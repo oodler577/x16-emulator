@@ -138,6 +138,14 @@ jobs:
           python tests/fetch_test_calypso.py
           python tests/test_emulator_calypso.py --emulator build/x16emu.exe \
             --rom build/test-rom.bin --net-bin build/calypso-net.bin | tee build/emulator-calypso.log
+      - name: Gillham actual guest nettest matrix
+        if: success() || failure()
+        run: python tests/gillham_guest/run.py build
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gillham-guest-windows-evidence
+          path: build/guest-evidence/**
       - name: Package Windows executable and runtime DLLs
         if: success() || failure()
         run: |

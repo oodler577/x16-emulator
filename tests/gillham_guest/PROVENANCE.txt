@@ -1,0 +1,5 @@
+Test-only files (not a release or an emulator change).
+Source: https://github.com/p8ug/prog8socket/tree/14bab8163c4cbac52cb7bdd5e752f4097d0e1713
+p8p8 v0.13.1 SHA256 f4e11bd568bef00f91fb0ab95f0476a7ef78d8fb72b57271c7c7886ac2a11583
+Built with documented Makefile, 64tass, loopback port 46217.
+Native serial and NETZI built with DNS name localhost; Calypso with no name (old stock firmware lacks DNS).
