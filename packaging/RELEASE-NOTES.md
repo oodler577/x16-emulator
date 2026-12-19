@@ -1,18 +1,12 @@
-This patch updates the Commander X16 R49 serial/network overlay for **Windows x64 and Linux x86-64**. Thanks to [Gillham](https://github.com/gillham) for [PR #1](https://github.com/oodler577/x16-emulator/pull/1).
+R49 Serial/Network Overlay 0.4.0 for Windows x64 and Linux x86-64. Thanks to [Andrew Gillham](https://github.com/gillham) for the Calypso fixes and ZiModem command-mode networking.
 
-### Fixes
+- TexElec: up to 8 simultaneous command-mode connections, ATC selection/open, ATT payloads, ATH close, packet reception and ATF3 XON pull mode. Existing ATD stream mode and downloads remain supported.
+- ATT collects the entire requested serial payload before attempting a network write; incomplete input times out without sending the partial payload. OK acknowledges the attempted write, not guaranteed remote delivery.
+- Includes the 0.3.1 Calypso refused-connection status and POSIX SIGPIPE fixes.
+- No IEC changes. The optional hexadecimal I/O address for -serialcard remains supported (default 9FE0).
 
-- With `-calypsocard`, a refused TCP connection now reports `$24`, matching Calypso firmware 9.3 and later. The status survives a close and clears when the slot opens again. Other connection failures still report `$E4`.
-- On POSIX hosts, a send to a peer that reset the connection could terminate the emulator with `SIGPIPE`. The network bridge now handles the failed send without terminating the emulator. Gillham reported this on macOS.
+Install the full Windows ZIP over a clean R49 copy; retain its rom.bin and the overlay DLLs and CA bundle. On Linux extract the tarball into a fresh directory and add the R49 ROM. Enable -serialcard, -calypsocard, or both.
 
-### Installation
+CI gates publication on Windows and Linux UART, modem, TCP, Calypso, Gopher and pinned Gillham guest tests. The reviewed multi-socket build completed a 30-minute Linux guest soak with 32,591 successful cycles and zero failures. Physical hardware and macOS release validation remain pending.
 
-Use the full Windows ZIP over a clean copy of R49, keeping the supplied DLLs and CA bundle beside `x16emu.exe`. On Linux, extract the tarball into a fresh directory and see `README-FIRST.txt` for runtime dependencies. Supply your existing R49 `rom.bin` on either platform.
-
-Use `-calypsocard` with the guest Calypso driver, `-serialcard` for TexElec, or both together. The bundled Gopher demo uses TexElec. This release leaves the ZiModem command set unchanged.
-
-### Verification
-
-Windows and Linux CI check the refused-connection status before and after close with the stock Calypso driver, both alone and alongside TexElec in either flag order. CI also exercises UART, modem protocols, TCP and the Gopher demo. The Windows test launches the extracted package with MSYS2 off PATH.
-
-[Changes since 0.3.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.3.0...serial-network-v0.3.1)
+[Changes since 0.3.1](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.3.1...serial-network-v0.4.0)
