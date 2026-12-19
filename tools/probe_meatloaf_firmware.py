@@ -143,7 +143,7 @@ class Cosim:
         self.send(message(40, integer(1, ns)))
         self.wait(41)
 
-    def probe(self):
+    def probe(self, sweep=False):
         self.send(message(4, integer(1, 1) + message(2, b"x16-iec-probe") +
                           message(3, message(1, integer(1, MASK) + integer(2, MASK))) +
                           message(3, message(23, b""))))
@@ -167,12 +167,15 @@ class Cosim:
         if self.pins.get(DATA) != 1:
             raise AssertionError("Firmware did not release DATA")
         print("IEC attention asserted and released: PASS", flush=True)
-        started = time.monotonic()
-        for _ in range(1000):
-            self.grant(1000)
-        elapsed = time.monotonic() - started
-        print(f"1,000 x 1 us time grants: {elapsed:.3f} wall seconds "
-              f"({elapsed / .001:.0f}x real-time duration)", flush=True)
+        for quantum in ((1000, 10000, 100000, 1000000, 10000000) if sweep else (1000,)):
+            count = 1000 if quantum < 1000000 else 100
+            started = time.monotonic()
+            for _ in range(count):
+                self.grant(quantum)
+            elapsed = time.monotonic() - started
+            virtual = count * quantum / 1e9
+            print(f"{count:,} x {quantum/1000:.0f} us grants: {elapsed:.3f}s wall, "
+                  f"{virtual:.3f}s virtual, {elapsed/virtual:.2f}x real-time duration", flush=True)
 
 
 def main():
@@ -180,6 +183,7 @@ def main():
     p.add_argument("--esp-emu", type=Path, required=True)
     p.add_argument("--image", type=Path, required=True)
     p.add_argument("--log", type=Path, required=True, help="New diagnostic log filename")
+    p.add_argument("--benchmark-sweep", action="store_true", help="Measure 1 us to 10 ms time grants")
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="meatloaf-firmware-") as td, args.log.open("xb") as log:
         merged = Path(td) / "flash.bin"
@@ -203,7 +207,7 @@ def main():
             print("Original firmware booted to READY", flush=True)
             with socket.create_connection(("127.0.0.1", int(port[1])), timeout=5) as sock:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                Cosim(sock).probe()
+                Cosim(sock).probe(args.benchmark_sweep)
         finally:
             proc.terminate()
             try:
