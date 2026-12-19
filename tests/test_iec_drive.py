@@ -17,7 +17,7 @@ def marker(text):
 
 def run(args, work, options, commands, expected, graceful=False):
     script, log = work / "test.bas", work / "guest.log"
-    script.write_text(commands, encoding="ascii")
+    script.write_bytes(commands.encode("ascii"))  # KERNAL paste expects one newline per command
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     with log.open("wb") as out:
         child = subprocess.Popen([args.emulator, "-rom", args.rom, "-warp",
