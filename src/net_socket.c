@@ -16,6 +16,7 @@ void net_socket_serial_config(net_socket *n,unsigned b,unsigned l,unsigned m) { 
 unsigned net_socket_modem_lines(net_socket *n) { (void)n;return 0; }
 void net_socket_disconnect(net_socket *n) { (void)n; }
 int net_socket_state(net_socket *n) { (void)n;return NET_FAILED; }
+bool net_socket_refused(net_socket *n) { (void)n;return false; }
 bool net_socket_established(net_socket *n) { (void)n;return false; }
 size_t net_socket_available(net_socket *n) { (void)n;return 0; }
 size_t net_socket_space(net_socket *n) { (void)n;return 0; }
@@ -37,6 +38,7 @@ typedef SOCKET socket_handle;
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <signal.h>
 typedef int socket_handle;
 #define BAD_SOCKET (-1)
 #define close_socket close
@@ -53,7 +55,7 @@ typedef int socket_handle;
 struct net_socket {
     SDL_mutex *lock;
     SDL_Thread *thread;
-    bool stop, request, established;
+    bool stop, request, established, refused;
     unsigned generation;
     atomic_int state;
     char host[2048], port[6], user[128], password[256];
@@ -85,8 +87,19 @@ static bool cancelled(net_socket *n, unsigned generation)
     return result;
 }
 
-static socket_handle dial(net_socket *n, const char *host, const char *port, unsigned generation, int mode)
+static bool refused_error(int error)
 {
+#ifdef _WIN32
+    return error == WSAECONNREFUSED;
+#else
+    return error == ECONNREFUSED;
+#endif
+}
+
+static socket_handle dial(net_socket *n, const char *host, const char *port, unsigned generation, int mode,
+                          bool *refused)
+{
+    *refused = false;
     struct addrinfo hints, *addresses = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_socktype = mode == NET_UDP ? SOCK_DGRAM : SOCK_STREAM;
@@ -122,7 +135,15 @@ static socket_handle dial(net_socket *n, const char *host, const char *port, uns
         }
         int rc = connect(s, a->ai_addr, (int)a->ai_addrlen);
         if (rc == 0) { connected = s; break; }
-        if (!would_block()) { close_socket(s); continue; }
+        if (!would_block()) {
+#ifdef _WIN32
+            *refused = refused_error(WSAGetLastError());
+#else
+            *refused = refused_error(errno);
+#endif
+            close_socket(s); continue;
+        }
+        *refused = false;
         while (!cancelled(n,generation) && (Sint32)(SDL_GetTicks()-deadline) < 0) {
             fd_set output, errors;
             FD_ZERO(&output); FD_ZERO(&errors);
@@ -137,8 +158,10 @@ static socket_handle dial(net_socket *n, const char *host, const char *port, uns
 #else
                 socklen_t length = sizeof(error);
 #endif
-                if (getsockopt(s,SOL_SOCKET,SO_ERROR,(char *)&error,&length) == 0 && error == 0)
-                    connected = s;
+                if (getsockopt(s,SOL_SOCKET,SO_ERROR,(char *)&error,&length) == 0) {
+                    if (error == 0) connected = s;
+                    else *refused = refused_error(error);
+                }
                 break;
             }
         }
@@ -341,6 +364,7 @@ static int worker(void *argument)
                 transport_close(&fd,&curl,&ssh,&channel);
                 continue;
             }
+            bool refused=false;
             if (mode==NET_SERIAL) {
                 serial=net_serial_open(host);
                 if (serial && !net_serial_config(serial,115200,3,0x27)) { net_serial_close(serial); serial=NULL; }
@@ -350,7 +374,7 @@ static int worker(void *argument)
                 curl=curl_open(&t,url,false);
                 if (curl) { curl_easy_getinfo(curl,CURLINFO_ACTIVESOCKET,&fd); curl_easy_setopt(curl,CURLOPT_NOPROGRESS,1L); }
             } else {
-                fd=dial(n,host,port,generation,mode);
+                fd=dial(n,host,port,generation,mode,&refused);
                 if (fd!=BAD_SOCKET && mode==NET_SSH) {
                     channel=ssh_open(n,generation,fd,host,port,user,password,&ssh);
                     if (!channel) transport_close(&fd,&curl,&ssh,&channel);
@@ -361,6 +385,7 @@ static int worker(void *argument)
             if (n->generation==generation && !n->stop) {
                 n->state=fd==BAD_SOCKET && !serial ? NET_FAILED : mode==NET_LISTEN ? NET_LISTENING : NET_CONNECTED;
                 n->established=(fd!=BAD_SOCKET || serial) && mode!=NET_LISTEN;
+                n->refused=fd==BAD_SOCKET && refused;
             }
             SDL_UnlockMutex(n->lock);
             continue;
@@ -500,6 +525,12 @@ net_socket *net_socket_create(void)
     static bool initialized=false; // creation/destruction is confined to the CPU thread
     if (!initialized) {
         if (curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK || libssh2_init(0)) goto fail;
+#ifndef _WIN32
+        // A send to a peer that reset the connection must fail, not end the emulator:
+        // MSG_NOSIGNAL and SO_NOSIGPIPE are not declared on every host (macOS hides
+        // both under _POSIX_C_SOURCE).
+        signal(SIGPIPE,SIG_IGN);
+#endif
         initialized=true;
     }
     net_socket *n=calloc(1,sizeof(*n));
@@ -538,7 +569,7 @@ bool net_socket_open(net_socket *n,const char *host,const char *port,int mode,co
     if (!n || !host || !port || strlen(host)>=sizeof(n->host) || strlen(port)>=sizeof(n->port) ||
         (user && strlen(user)>=sizeof(n->user)) || (password && strlen(password)>=sizeof(n->password))) return false;
     SDL_LockMutex(n->lock);
-    n->established=false; n->generation++; n->request=true; n->state=NET_DIALING; n->mode=mode;
+    n->established=false; n->refused=false; n->generation++; n->request=true; n->state=NET_DIALING; n->mode=mode;
     n->baud=115200; n->lcr=3; n->mcr=0x27; n->modem_lines=0; n->serial_changed=false;
     strcpy(n->host,host); strcpy(n->port,port);
     snprintf(n->user,sizeof(n->user),"%s",user ? user : "");
@@ -587,6 +618,11 @@ int net_socket_state(net_socket *n)
     // The state can be sampled by the CPU without taking the queue mutex.
     // Operations that also touch queues and transport data still take that mutex.
     return n ? atomic_load_explicit(&n->state,memory_order_relaxed) : NET_IDLE;
+}
+bool net_socket_refused(net_socket *n)
+{
+    if (!n) return false;
+    SDL_LockMutex(n->lock); bool v=n->refused; SDL_UnlockMutex(n->lock); return v;
 }
 bool net_socket_established(net_socket *n)
 {

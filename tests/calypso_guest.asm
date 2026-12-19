@@ -145,6 +145,39 @@ next:
     lda slot
     cmp #4
     bne exchange
+
+    ; A refused connect reads $24 (error bit and reset code), also after
+    ; the close, until the slot is opened again.
+    ldx #15
+copy_refused_ip:
+    lda address,x
+    sta $04,x
+    dex
+    bpl copy_refused_ip
+    lda #4
+    sta $14
+    stz $15
+    lda #1
+    sta $16
+    lda refused_port
+    sta $17
+    lda refused_port+1
+    sta $18
+    jsr $a000
+    lda $04
+    bne fail
+wait_refused:
+    jsr $a00c
+    lda $04
+    beq wait_refused
+    cmp #$24
+    bne fail
+    stz $04
+    jsr $a003
+    jsr $a00c
+    lda $04
+    cmp #$24
+    bne fail
     ldx #<success
     ldy #>success
     bra report
@@ -196,6 +229,7 @@ serial_value: .byte 0
 hostname: .text "localhost"
 port_low: .text "LOWS"
 port_high: .text "HIGH"
+refused_port: .text "RP"
 success: .text "CALYPSO PASS", 13, 0
 failure: .text "CALYPSO FAIL", 13, 0
 address: .fill 16, 0

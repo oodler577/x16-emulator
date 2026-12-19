@@ -15,6 +15,8 @@ void net_socket_serial_config(net_socket *net,unsigned baud,unsigned lcr,unsigne
 unsigned net_socket_modem_lines(net_socket *net);
 void net_socket_disconnect(net_socket *net);
 int net_socket_state(net_socket *net);
+// After NET_FAILED: the peer refused the connection (until the next open).
+bool net_socket_refused(net_socket *net);
 bool net_socket_established(net_socket *net);
 size_t net_socket_available(net_socket *net);
 size_t net_socket_space(net_socket *net);
