@@ -61,8 +61,17 @@ def main():
                     [b"MEAT-NET", b"OK!", (b"IRQ= 16" if srq else b"IRQ= 0")])
                 thread.join(3)
                 assert peer == [b"\xff\xfd\x01ACK" if telnet else b"ACK"], peer
-                lines = trace.read_text().splitlines()[1:]
-                assert any(line.endswith(",0") for line in lines)==srq
+                # run() terminates the guest after seeing the final marker.
+                # Windows may interrupt an fprintf midway; an incomplete last
+                # row ending in a CLK or DATA zero is not an SRQ pulse.
+                raw = trace.read_text()
+                complete = raw.splitlines(keepends=True)
+                assert complete[0].strip() == "x16_cycles,atn,clk,data,reset,srq", complete[:2]
+                rows = [line.strip().split(",") for line in complete[1:] if line.endswith("\n")]
+                assert len(rows)>100 and all(len(row)==6 and row[0].isdigit()
+                    and all(v in ("0","1") for v in row[1:]) for row in rows), rows[-5:]
+                pulses = sum(row[5]=="0" for row in rows)
+                assert bool(pulses)==srq, (mhz,srq,telnet,pulses,rows[-5:],raw[-120:])
                 print(f"ok - {mhz} MHz {protocol} network channel, binary status, payload and SRQ={srq}", flush=True)
 
     # Connected UDP uses one datagram for each IEC LISTEN transaction, and

@@ -1,4 +1,4 @@
-R49 Serial/Network Overlay 0.6.0-preview.1 for Windows x64 and Linux x86-64.
+R49 Serial/Network Overlay 0.6.0-preview.2 for Windows x64 and Linux x86-64.
 
 - Experimental preview; the stable release remains 0.5.0.
 - Retains overlay 0.5.0, including Andrew Gillham's multi-connection modem
@@ -36,4 +36,4 @@ Physical Meatloaf firmware and alternate ROM combinations remain unverified.
 CI gates publication on Windows and Linux UART, modem, TCP, Calypso,
 Meatloaf/IEC and Gopher tests, plus the pinned Gillham guest matrix.
 
-[Changes since 0.5.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.5.0...serial-network-v0.6.0-preview.1)
+[Changes since 0.5.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.5.0...serial-network-v0.6.0-preview.2)
