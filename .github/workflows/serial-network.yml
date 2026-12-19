@@ -120,23 +120,33 @@ jobs:
         run: |
           set -o pipefail
           python tests/test_modem_protocols.py build/libserialcard_test.dll 2>&1 | tee build/modem-protocols.log
+      - name: Independent multi-socket capacity and timeout
+        if: success() || failure()
+        run: python tests/independent_multi.py build/libserialcard_test.dll
+      - name: Characterize reset with drained and unread receive bytes
+        if: success() || failure()
+        run: python tests/reset_characterize.py build/libserialcard_test.dll
       - name: Windows end-to-end emulated CPU to host TCP
+        if: success() || failure()
         run: |
           set -o pipefail
           python tests/test_emulator_serialcard.py --emulator build/x16emu.exe --rom build/test-rom.bin | tee build/emulator-serialcard.tap
       - name: Calypso stock driver and card coexistence
+        if: success() || failure()
         run: |
           set -o pipefail
           python tests/fetch_test_calypso.py
           python tests/test_emulator_calypso.py --emulator build/x16emu.exe \
             --rom build/test-rom.bin --net-bin build/calypso-net.bin | tee build/emulator-calypso.log
       - name: Package Windows executable and runtime DLLs
+        if: success() || failure()
         run: |
           mkdir serial-network-windows
           cp build/x16emu.exe LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.bat packaging/start-gopher.bat serial-network-windows/
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-windows/
           python packaging/windows_dependencies.py serial-network-windows/x16emu.exe /ucrt64/bin
       - name: Test extracted Windows ZIP without MSYS2 on PATH
+        if: success() || failure()
         run: |
           python - <<'PYTEST'
           from pathlib import Path
