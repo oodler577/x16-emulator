@@ -22,6 +22,7 @@ bool net_socket_refused(net_socket *net);
 bool net_socket_established(net_socket *net);
 size_t net_socket_available(net_socket *net);
 size_t net_socket_space(net_socket *net);
+size_t net_socket_pending(net_socket *net);
 int net_socket_read(net_socket *net);
 bool net_socket_write(net_socket *net, unsigned char value);
 // Downloads are bounded to 16 MiB; ownership transfers to the caller on success.

@@ -53,7 +53,7 @@ std::condition_variable cv;
 std::thread worker;
 Task active;
 fs::path root;
-std::string base_url, folder, status;
+std::string base_url, folder, status, ml_resolver;
 bool readonly = false, stopping = false, started = false, write_failed = false;
 
 std::string lower(std::string s) {
@@ -83,6 +83,24 @@ std::string from_pet(const std::string &s) {
 bool http_url(const std::string &s) {
     auto l=lower(s);
     return l.rfind("http://",0)==0 || l.rfind("https://",0)==0;
+}
+bool ml_url(const std::string &s) {
+    return lower(s).rfind("ml:",0)==0;
+}
+bool remote_url(const std::string &s) { return http_url(s)||ml_url(s); }
+std::string join_remote(std::string base,const std::string &child) {
+    // A mounted URL/short code behaves as a directory. Preserve a query only
+    // when reading the mount itself, not when opening a child.
+    auto query=base.find_first_of("?#");
+    if(query!=std::string::npos) base.resize(query);
+    if(base.empty()||base.back()!='/') base+='/';
+    return base+child;
+}
+bool valid_ml(const std::string &s) {
+    if(!ml_url(s)) return false;
+    auto code=s.substr(3,s.find_first_of("/?#",3)-3);
+    return !code.empty() && code.find_first_not_of(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~$*") == std::string::npos;
 }
 void set_status(const char *s) { status=s; channels[15].prepared=false; channels[15].pos=0; }
 void ok() { set_status("00,OK,00,00\r"); }
@@ -172,9 +190,59 @@ size_t receive(char *p,size_t size,size_t nmemb,void *arg) {
 int progress(void *arg,curl_off_t,curl_off_t,curl_off_t,curl_off_t) {
     return static_cast<Job*>(arg)->cancel?1:0;
 }
+// The public Meatloaf endpoint maps a code to a redirect target. Resolve
+// independently of the user's method and headers (especially POST/PUT).
+// No writes or caller-supplied credentials are sent to the short-code service.
+std::string resolve_ml(Job &j) {
+    if(!valid_ml(j.name)) throw std::runtime_error("Invalid ML short code");
+    auto end=j.name.find_first_of("/?#",3);
+    std::string request=ml_resolver+lower(j.name.substr(3,end-3));
+    std::string suffix=end==std::string::npos?"":j.name.substr(end);
+    if(!suffix.empty()&&suffix.front()=='?') {
+        request+="&"+suffix.substr(1);
+        suffix.clear();
+    }
+    CURL *h=curl_easy_init();
+    if(!h) throw std::runtime_error("Cannot create resolver");
+    std::string discard, target;
+    curl_easy_setopt(h,CURLOPT_URL,request.c_str());
+    curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"http,https");
+    curl_easy_setopt(h,CURLOPT_REDIR_PROTOCOLS_STR,"http,https");
+    curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);
+    curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT_MS,4000L);
+    curl_easy_setopt(h,CURLOPT_TIMEOUT_MS,10000L);
+    curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
+    curl_easy_setopt(h,CURLOPT_USERAGENT,"MEATLOAF/x16emu (X16; native)");
+    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receive);
+    curl_easy_setopt(h,CURLOPT_WRITEDATA,&discard);
+    curl_easy_setopt(h,CURLOPT_NOPROGRESS,0L);
+    curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,progress);
+    curl_easy_setopt(h,CURLOPT_XFERINFODATA,&j);
+    CURLcode rc=curl_easy_perform(h);
+    long status_code=0;
+    curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status_code);
+    char *location=nullptr;
+    curl_easy_getinfo(h,CURLINFO_REDIRECT_URL,&location);
+    if(location) target=location;
+    curl_easy_cleanup(h);
+    if(rc!=CURLE_OK||status_code<300||status_code>=400||!http_url(target))
+        throw std::runtime_error("ML short code not found or invalid redirect");
+    if(!suffix.empty()&&suffix.front()=='/')
+        target=join_remote(target,suffix.substr(1));
+    // Reject redirects back to the resolver for non-read requests.
+    if(j.method!="GET"&&j.method!="HEAD") {
+        auto origin=[](const std::string &url) {
+            return lower(url.substr(0,url.find_first_of("/?#",url.find("://")+3)));
+        };
+        if(origin(target)==origin(ml_resolver))
+            throw std::runtime_error("ML resolver is not a write destination");
+    }
+    return target;
+}
 void http_io(Job &j) {
     if (j.cancel || (readonly && j.method!="GET" && j.method!="HEAD"))
         throw std::runtime_error("Request prohibited");
+    const std::string target=ml_url(j.name)?resolve_ml(j):j.name;
     CURL *h=curl_easy_init();
     if (!h) throw std::runtime_error("Cannot create HTTP handle");
     curl_slist *list=nullptr;
@@ -186,7 +254,7 @@ void http_io(Job &j) {
         }
         list=next;
     }
-    curl_easy_setopt(h,CURLOPT_URL,j.name.c_str());
+    curl_easy_setopt(h,CURLOPT_URL,target.c_str());
     curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"http,https");
     curl_easy_setopt(h,CURLOPT_REDIR_PROTOCOLS_STR,"http,https");
     // Redirect only safe/read requests. No replay of writes on redirect.
@@ -195,7 +263,7 @@ void http_io(Job &j) {
     curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT_MS,4000L);
     curl_easy_setopt(h,CURLOPT_TIMEOUT_MS,10000L);
     curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
-    curl_easy_setopt(h,CURLOPT_USERAGENT,"x16emu-meatloaf-native/1");
+    curl_easy_setopt(h,CURLOPT_USERAGENT,"MEATLOAF/x16emu (X16; native)");
     curl_easy_setopt(h,CURLOPT_HTTPHEADER,list);
     curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receive);
     curl_easy_setopt(h,CURLOPT_WRITEDATA,&j.body);
@@ -303,11 +371,22 @@ void command(const std::string &raw) {
     if (lower(s)=="i" || lower(s)=="ui") { ok(); return; }
     if (lower(s).rfind("cd:",0)==0) {
         std::string path=s.substr(3);
-        if (http_url(path)) { base_url=path; folder.clear(); ok(); }
+        if (http_url(path)||valid_ml(path)) { base_url=path; folder.clear(); ok(); }
         else if(path=="/"||path=="//") { folder.clear(); base_url.clear(); ok(); }
-        else if(path=="..") { folder=fs::u8path(folder).parent_path().u8string(); ok(); }
+        else if(path=="..") {
+            if(!base_url.empty()) {
+                auto start=ml_url(base_url)?3:base_url.find("://")+3;
+                auto first=base_url.find('/',start);
+                auto query=base_url.find_first_of("?#");
+                if(query!=std::string::npos) base_url.resize(query);
+                while(base_url.size()>start&&base_url.back()=='/') base_url.pop_back();
+                auto last=base_url.rfind('/');
+                if(first!=std::string::npos&&last>=first&&last<base_url.size()) base_url.resize(last);
+            } else folder=fs::u8path(folder).parent_path().u8string();
+            ok();
+        }
         else if(path.find("..")==std::string::npos && path.find(':')==std::string::npos && path.find('\\')==std::string::npos && !fs::u8path(path).is_absolute()) {
-            if(!base_url.empty()) base_url+=(base_url.back()=='/'?"":"/")+path;
+            if(!base_url.empty()) base_url=join_remote(base_url,path);
             else folder=(fs::u8path(folder)/fs::u8path(path)).u8string();
             ok();
         } else syntax();
@@ -321,7 +400,11 @@ extern "C" bool meatloaf_backend_start(const char *local,const char *url,bool ro
             root=fs::canonical(fs::u8path(local));
             if(!fs::is_directory(root)) return false;
         }
-        if (url && *url) { base_url=url; if(!http_url(base_url)) return false; }
+        if (url && *url) { base_url=url; if(!http_url(base_url)&&!valid_ml(base_url)) return false; }
+        // Explicit host-only override permits offline loopback conformance tests.
+        const char *resolver=std::getenv("X16EMU_MEATLOAF_RESOLVER");
+        ml_resolver=resolver&&*resolver?resolver:"https://api.meatloaf.cc/?";
+        if(!http_url(ml_resolver)||ml_resolver.back()!='?') return false;
         if (curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK) return false;
         readonly=ro; stopping=false; worker=std::thread(work); started=true; ok(); return true;
     } catch (...) { return false; }
@@ -345,7 +428,8 @@ extern "C" void meatloaf_open_channel(unsigned n,const char *raw) {
     if(n==15) { c.mode=COMMAND; if(*raw) command(raw); return; }
     std::string name=from_pet(raw);
     if(name.empty()) { syntax(); return; }
-    bool absolute=http_url(name);
+    bool absolute=remote_url(name);
+    if(ml_url(name)&&!valid_ml(name)) { syntax(); return; }
     bool directory=name=="$";
     c.replace=name[0]=='@';
     if(c.replace) name.erase(0,1);
@@ -360,7 +444,7 @@ extern "C" void meatloaf_open_channel(unsigned n,const char *raw) {
     }
     if (absolute || !base_url.empty()) {
         c.kind=HTTP;
-        c.name=absolute?name:directory?base_url:base_url+(base_url.back()=='/'?"":"/")+name;
+        c.name=absolute?name:directory?base_url:join_remote(base_url,name);
         if(c.mode==NONE) c.mode=n==0?READ:n==1?WRITE:FULL;
     } else {
         c.kind=directory?DIRECTORY:FILE_READ;

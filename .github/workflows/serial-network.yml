@@ -10,6 +10,7 @@ on:
       - 'src/net_serial.*'
       - 'src/calypso.*'
       - 'src/iec_*'
+      - 'src/via.*'
       - 'src/meatloaf_*'
       - 'src/vera_spi.*'
       - 'demos/**'
@@ -55,6 +56,8 @@ jobs:
           set -o pipefail
           build/iec_bus_test
           python3 tests/test_meatloaf.py --emulator build/x16emu --rom build/test-rom.bin | tee build/meatloaf.log
+          python3 tests/test_meatloaf_network.py --emulator build/x16emu --rom build/test-rom.bin | tee build/meatloaf-network.log
+          python3 tests/test_meatloaf_terminal.py --emulator build/x16emu --rom build/test-rom.bin | tee build/meatloaf-terminal.log
       - name: End-to-end emulated CPU to host TCP
         run: |
           set -o pipefail
@@ -81,6 +84,7 @@ jobs:
           mkdir serial-network-linux
           cp build/x16emu LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.sh packaging/start-gopher.sh serial-network-linux/
           cp IEC.md serial-network-linux/
+          cp -r demos/meatloaf serial-network-linux/
           cp src/extern/chips/LICENSE serial-network-linux/LICENSE-chips.txt
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-linux/
       - uses: actions/upload-artifact@v4
@@ -130,6 +134,8 @@ jobs:
           set -o pipefail
           build/iec_bus_test.exe
           python tests/test_meatloaf.py --emulator build/x16emu.exe --rom build/test-rom.bin | tee build/meatloaf.log
+          python tests/test_meatloaf_network.py --emulator build/x16emu.exe --rom build/test-rom.bin | tee build/meatloaf-network.log
+          python tests/test_meatloaf_terminal.py --emulator build/x16emu.exe --rom build/test-rom.bin | tee build/meatloaf-terminal.log
       - name: Windows modem protocols
         run: |
           set -o pipefail
@@ -156,6 +162,7 @@ jobs:
           mkdir serial-network-windows
           cp build/x16emu.exe LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.bat packaging/start-gopher.bat serial-network-windows/
           cp IEC.md serial-network-windows/
+          cp -r demos/meatloaf serial-network-windows/
           cp src/extern/chips/LICENSE serial-network-windows/LICENSE-chips.txt
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-windows/
           python packaging/windows_dependencies.py serial-network-windows/x16emu.exe /ucrt64/bin

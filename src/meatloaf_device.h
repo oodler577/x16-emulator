@@ -7,6 +7,7 @@
 extern "C" {
 #endif
 
+extern bool meatloaf_network_enabled;
 bool meatloaf_attach(unsigned unit, const char *root, const char *url, bool readonly);
 void meatloaf_reset(void);
 void meatloaf_tick(void);

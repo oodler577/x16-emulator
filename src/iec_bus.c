@@ -6,10 +6,12 @@
 #include "iec_drive.h"
 #include "meatloaf_device.h"
 #include "serial.h"
+#include "via.h"
 
-bool iec_enabled;
+bool iec_enabled, iec_srq_enabled;
+static bool srq_high = true;
 static struct {
-    bool registered, clk, data;
+    bool registered, clk, data, srq;
 } endpoints[IEC_BUS_COUNT];
 static FILE *trace;
 static uint64_t trace_cycles;
@@ -17,17 +19,25 @@ static unsigned last_lines, cycle_credit;
 
 static void resolve(void)
 {
-    bool clk = true, data = true;
+    bool clk = true, data = true, srq = true;
     for (unsigned i = 0; i < IEC_BUS_COUNT; i++) {
         if (endpoints[i].registered) {
             clk &= endpoints[i].clk;
             data &= endpoints[i].data;
+            srq &= endpoints[i].srq;
         }
     }
     // serial_port represents the VIA's host side and the aggregate bus.
     // The legacy "-serial" responder is mutually exclusive with this bus.
     serial_port.out.clk = clk;
     serial_port.out.data = data;
+    srq = !iec_srq_enabled || srq;
+    if (srq != srq_high) {
+        srq_high = srq;
+        // Latch the edge immediately, including a complete pulse within one
+        // host CPU instruction. The CPU services IRQ at its usual boundary.
+        via1_set_cb1(srq);
+    }
 }
 
 bool iec_bus_register(iec_endpoint endpoint)
@@ -35,7 +45,7 @@ bool iec_bus_register(iec_endpoint endpoint)
     if ((unsigned)endpoint >= IEC_BUS_COUNT || endpoints[endpoint].registered)
         return false;
     endpoints[endpoint].registered = true;
-    endpoints[endpoint].clk = endpoints[endpoint].data = true;
+    endpoints[endpoint].clk = endpoints[endpoint].data = endpoints[endpoint].srq = true;
     iec_enabled = true;
     resolve();
     return true;
@@ -56,6 +66,15 @@ void iec_bus_lines(iec_endpoint endpoint, bool clk_released, bool data_released)
     resolve();
 }
 
+bool iec_bus_read_srq(void) { return srq_high; }
+
+void iec_bus_srq(iec_endpoint endpoint, bool released)
+{
+    if (!iec_bus_present(endpoint) || endpoints[endpoint].srq == released) return;
+    endpoints[endpoint].srq = released;
+    resolve();
+}
+
 bool iec_open_trace(const char *path)
 {
     trace = fopen(path, "wx");
@@ -72,12 +91,12 @@ bool iec_open_trace(const char *path)
 static void trace_bus(uint64_t timestamp)
 {
     if (!trace) return;
-    unsigned lines = (!serial_port.in.atn << 2) |
+    unsigned lines = (srq_high << 3) | (!serial_port.in.atn << 2) |
                      (serial_port_read_clk() << 1) | serial_port_read_data();
     if (lines == last_lines) return;
     last_lines = lines;
-    fprintf(trace, "%" PRIu64 ",%u,%u,%u,1,1\n", timestamp,
-            (lines >> 2) & 1, (lines >> 1) & 1, lines & 1);
+    fprintf(trace, "%" PRIu64 ",%u,%u,%u,1,%u\n", timestamp,
+            (lines >> 2) & 1, (lines >> 1) & 1, lines & 1, (lines >> 3) & 1);
 }
 
 void iec_reset(void)
@@ -87,7 +106,7 @@ void iec_reset(void)
     last_lines = 0xff;
     cycle_credit = 0;
     for (unsigned i = 0; i < IEC_BUS_COUNT; i++)
-        endpoints[i].clk = endpoints[i].data = true;
+        endpoints[i].clk = endpoints[i].data = endpoints[i].srq = true;
     serial_port.in.atn = 0;
     serial_port.in.clk = serial_port.in.data = 1;
     resolve();
@@ -120,7 +139,7 @@ bool iec_close(void)
     }
     for (unsigned i = 0; i < IEC_BUS_COUNT; i++) {
         endpoints[i].registered = false;
-        endpoints[i].clk = endpoints[i].data = true;
+        endpoints[i].clk = endpoints[i].data = endpoints[i].srq = true;
     }
     resolve();
     iec_enabled = false;

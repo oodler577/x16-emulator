@@ -22,6 +22,8 @@ typedef struct {
 	bool timer1_m1;
 	bool timer_running[2];
 	bool pb7_output;
+	bool cb1_high;
+	uint8_t pb_latch;
 } via_t;
 
 static via_t via[2];
@@ -39,6 +41,8 @@ via_init(via_t *via)
 	via->timer_running[1] = false;
 	via->timer1_m1 = false;
 	via->pb7_output = true;
+	via->cb1_high = true;
+	via->pb_latch = 0;
 }
 
 static void
@@ -245,6 +249,25 @@ via1_init()
 	serial_port.out.data = 1;
 }
 
+static uint8_t
+via1_pb_input(void)
+{
+    return (serial_port_read_clk() << 6) | (serial_port_read_data() << 7);
+}
+
+void
+via1_set_cb1(bool high)
+{
+    via_t *v = &via[0];
+    if (high == v->cb1_high) return;
+    v->cb1_high = high;
+    // PCR bit 4 selects CB1 positive (1) or negative (0) edge.
+    if (high == ((v->registers[12] & 0x10) != 0)) {
+        v->registers[13] |= 0x10;
+        if (v->registers[11] & 2) v->pb_latch = via1_pb_input();
+    }
+}
+
 uint8_t
 via1_read(uint8_t reg, bool debug)
 {
@@ -255,21 +278,15 @@ via1_read(uint8_t reg, bool debug)
 	switch (reg) {
 		case 0: // PB
 			if (!debug) via_clear_prb_irqs(&via[0]);
-			if (via[0].registers[11] & 2) {
-				// TODO latching mechanism (requires IEC implementation)
-				return 0;
-			} else {
-				return
-					(~via[0].registers[2] & (
-						(serial_port_read_clk() << 6) |
-						(serial_port_read_data() << 7)
-					)) |
-					(via[0].registers[2] & (
-						(serial_port.in.atn << 3) |
-						((!serial_port.in.clk) << 4) |
-						((!serial_port.in.data) << 5)
-					));
-			}
+            {
+                uint8_t input = (via[0].registers[11] & 2) ? via[0].pb_latch : via1_pb_input();
+                return (~via[0].registers[2] & input) |
+                    (via[0].registers[2] & (
+                        (serial_port.in.atn << 3) |
+                        ((!serial_port.in.clk) << 4) |
+                        ((!serial_port.in.data) << 5)
+                    ));
+            }
 			
 		case 1: // PA
 		case 15:

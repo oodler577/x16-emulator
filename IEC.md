@@ -74,14 +74,12 @@ reserved by the VERA SD image or default HostFS while active. Choose a
 different ID or disable HostFS deliberately; a PRG autoload needs HostFS.
 Duplicate drive IDs and legacy experimental -serial are rejected. The
 serial network and Calypso cards do not claim IEC IDs. The shared bus
-resolves each device's open-collector CLK and DATA independently.
+resolves each device's open-collector CLK, DATA and optional SRQ independently.
 
 The compatibility reference is official Meatloaf S3 Pro 1.4.985e6f45,
 build 20261219.00, source 985e6f4545fc98289f36b081fef7cc0890d374c8.
 This is a native implementation; it does not run ESP32 firmware. No
-firmware image is included. An actual alternate firmware runtime needs
-ESP32-S3 peripheral, storage, Wi-Fi and IEC bridge emulation and is not
-implemented. Selecting a .bin without that capability would be misleading.
+firmware image is included. See [firmware feasibility](docs/MEATLOAF-FIRMWARE.md) for the boot proof and remaining runtime integration.
 
 - With an explicit local root, LOAD reads a bounded regular file and SAVE
   creates a new file (prefix @ explicitly permits replacement). No default
@@ -89,13 +87,23 @@ implemented. Selecting a .bin without that capability would be misleading.
   directory records. Relative files are scoped to the configured root;
   absolute paths, parent traversal and symbolic links are rejected. Use a
   dedicated trusted host folder, not a shared or concurrently edited tree.
-- Direct HTTP(S) URLs or an initial HTTP directory are supported. A simple
+- Direct HTTP(S) URLs, ML short codes and an initial HTTP/ML directory are
+  supported. The resolver maps ML codes using the upstream service and
+  follows its returned HTTP(S) target. A path appended to the code is
+  appended to the target; a mounted code supports ordinary relative loads.
+  The HTTP filesystem client identifies itself as Meatloaf-compatible so
+  servers can return a Commodore directory instead of browser HTML.
+  Resolver requests are GET-only, with no guest headers or body. A write
+  never follows a redirect and cannot target the resolver origin.
+  For an offline fixture, the host may set X16EMU_MEATLOAF_RESOLVER to an
+  explicit HTTP(S) endpoint ending in "?". Do not set this for ordinary use.
+   A simple
   LOAD is GET; SAVE/ordinary write is raw POST on CLOSE. Local and HTTP
   binary streams retain all bytes including the PRG load address.
 - OPEN with secondary address 2 (or another data channel) on HTTP accepts
   commands M GET/HEAD/POST/PUT, H/H+, B/B+, S, STATUS, R-H, R-B, C. Read the
   complete status including the last EOI byte, then select R-B for the raw
-  body. JSON Pointer J, other network protocols, advanced drive DOS commands,
+  body. JSON Pointer J, additional file protocols, advanced drive DOS commands,
   firmware-specific graphics and complete PETSCII Unicode translation are
   outside the supported native subset.
 - Network operations use libcurl with TLS verification, HTTP(S)-only
@@ -117,3 +125,53 @@ For 1541 coexistence, use a locally supplied drive DOS ROM, attach an
 IEC D64 at device 9 and Meatloaf at 10. LOAD one distinct PRG from each
 device then repeat the first LOAD. Linux tests succeeded at 2 and 8 MHz,
 with both network cards enabled. The 1541 D64 source is never overwritten.
+
+
+## Short-code use
+
+    x16emu -meatloaf -meatloaf-url ML:X16FILES
+    LOAD"$",10
+    LIST
+    LOAD"PETAXIAN.PRG",10
+    RUN
+
+From an already running emulator, use the command channel to mount another
+directory, or directly LOAD a program short code. LOAD of an absolute
+URL or code does not change the mounted directory.
+
+    OPEN15,10,15,"CD:ML:X16FILES":CLOSE15
+    LOAD"ML:X16PETAXIAN",10
+
+## Native IEC network device and SRQ (experimental)
+
+    x16emu -meatloaf -meatloaf-network -iec-srq
+
+Device 16 is independent of the drive number. No legacy -serial, and no
+HostFS or PRG autoload using device 16. It coexists with both serial network
+cards. TCP and basic Telnet client streams use the threaded host socket
+transport. Channel 15 accepts STATUS,n and STATUSB,n (binary pending low,
+pending high, connected, error), and SETTRANS,n,0 or 4. Received payload is
+raw by default; Telnet strips protocol negotiation and escapes IAC.
+Additional network protocols, advanced Telnet options, device ID changes,
+and other network commands are not implemented.
+
+    OPEN 2,16,2,"TCP://HOST:PORT"
+    OPEN 15,16,15,"STATUSB,2"
+
+The optional -iec-srq models the active-low SRQ bus (IEC pin 1), wired to
+VIA1 CB1 on the X16. PCR bit 4 controls edge selection; IFR/IER bit 4
+controls the interrupt. The network device emits a one-microsecond low
+pulse when receive data is pending, at approximately 10 ms intervals.
+SRQ is off by default; the device can still be polled. This is service
+request signaling; Commodore 1571 burst negotiation, fast loaders and
+the necessary guest-side shift/data drivers remain separate work.
+
+PTERM-X16.PRG is a small X16-native PETSCII terminal in demos/meatloaf
+with both interrupt and periodic status polling. The C64 ML:PTERM
+program is not compatible with X16 IRQ registers.
+
+The filesystem read-only switch applies to local files and HTTP writes,
+while the separately enabled network device can still send socket data.
+
+    python3 tests/test_meatloaf_network.py --emulator build/x16emu --rom build/test-rom.bin
+    python3 tests/test_meatloaf_terminal.py --emulator build/x16emu --rom build/test-rom.bin

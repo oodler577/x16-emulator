@@ -7,12 +7,13 @@
 #include "serial.h"
 #include "iec_bus.h"
 #include "meatloaf_device.h"
+#include "meatloaf_network.h"
 
 // Standard Commodore serial IEC, timed in 1-us peripheral cycles.
 // The host controls ATN. All devices can see attention bytes; only the
 // addressed endpoint receives payload bytes or drives the talk clock.
 enum state {
-    IDLE, IGNORE, RX_ATN_LOW, RX_READY, RX_START, RX_EOI, RX_BIT_HIGH, RX_BIT_LOW,
+    IDLE, IGNORE, RX_ATN_LOW, RX_READY, RX_START, RX_EOI, RX_BIT_HIGH, RX_BIT_LOW, RX_WAIT_WRITE,
     TX_READY, TX_LISTENER, TX_EOI_LOW, TX_EOI_HIGH, TX_START,
     TX_SETUP, TX_HIGH, TX_ACK, TX_EMPTY
 };
@@ -23,13 +24,15 @@ static struct {
     enum state state;
     enum role role;
     enum operation operation;
-    bool atn, listening_data, last, clk, data;
+    bool atn, listening_data, last, clk, data, network;
     unsigned timer, bit;
     uint8_t byte;
     char name[1025];
     size_t name_len;
     bool name_overflow;
 } m;
+
+bool meatloaf_network_enabled;
 
 static void lines(bool clk, bool data)
 {
@@ -50,13 +53,16 @@ static void finish_listen(void)
     if (m.operation == OPEN_NAME) {
         if (!m.name_overflow) {
             m.name[m.name_len] = 0;
-            meatloaf_open_channel(m.channel, m.name);
+            if(m.network) ml_net_open(m.channel,m.name);
+            else meatloaf_open_channel(m.channel, m.name);
         } else {
             // An invalid path is never silently truncated into another file.
-            meatloaf_open_channel(m.channel, "");
+            if(m.network) ml_net_open(m.channel,"");
+            else meatloaf_open_channel(m.channel, "");
         }
     } else if (m.operation == DATA) {
-        meatloaf_end_write(m.channel);
+        if(m.network) ml_net_end_write(m.channel);
+        else meatloaf_end_write(m.channel);
     }
     m.listening_data = false;
 }
@@ -68,7 +74,8 @@ static bool attention_byte(uint8_t value)
         return true;
     }
     if ((value & 0xe0) == 0x20 || (value & 0xe0) == 0x40) {
-        if ((value & 31) != m.unit) {
+        m.network=meatloaf_network_enabled&&(value&31)==16;
+        if ((value & 31) != m.unit && !m.network) {
             m.role = NONE;
             return false;
         }
@@ -88,7 +95,8 @@ static bool attention_byte(uint8_t value)
     case 0xe0:
         if (m.role != LISTENER) return false;
         m.operation = CLOSE_CHANNEL;
-        meatloaf_close_channel(m.channel);
+        if(m.network) ml_net_close(m.channel);
+        else meatloaf_close_channel(m.channel);
         return true;
     case 0x60:
         m.operation = DATA;
@@ -108,6 +116,7 @@ static bool received_byte(uint8_t value)
         else
             m.name_overflow = true;
     } else if (m.operation == DATA) {
+        if(m.network) return ml_net_write(m.channel,value);
         meatloaf_write_byte(m.channel, value);
     }
     return true;
@@ -132,11 +141,13 @@ void meatloaf_reset(void)
     m.unit = unit;
     lines(true, true);
     meatloaf_backend_reset();
+    if(meatloaf_network_enabled) ml_net_reset();
 }
 
 bool meatloaf_close(void)
 {
     lines(true, true);
+    if(meatloaf_network_enabled) ml_net_shutdown();
     return meatloaf_backend_shutdown();
 }
 
@@ -150,6 +161,7 @@ static void begin_receive(void)
 
 void meatloaf_tick(void)
 {
+    if(meatloaf_network_enabled) ml_net_tick();
     bool atn = serial_port.in.atn != 0;
     if (atn != m.atn) {
         m.atn = atn;
@@ -159,6 +171,7 @@ void meatloaf_tick(void)
             state(RX_ATN_LOW);
         } else if (m.role == TALKER && m.state != IGNORE) {
             // Turnaround: TAKE CLK only after TKSA; host holds DATA.
+            if(m.network) ml_net_begin_talk(m.channel);
             lines(false, true);
             state(TX_READY);
         } else if (m.role == LISTENER && m.operation != CLOSE_CHANNEL && m.state != IGNORE) {
@@ -214,7 +227,9 @@ void meatloaf_tick(void)
         if (!clk) {
             if (++m.bit == 8) {
                 if (received_byte(m.byte)) begin_receive();
-                else {
+                else if(!m.atn&&m.network&&m.operation==DATA&&m.role==LISTENER) {
+                    lines(true,true); state(RX_WAIT_WRITE);
+                } else {
                     lines(true, true);
                     state(IGNORE);
                 }
@@ -223,8 +238,11 @@ void meatloaf_tick(void)
             }
         }
         break;
+    case RX_WAIT_WRITE:
+        if(ml_net_write(m.channel,m.byte)) begin_receive();
+        break;
     case TX_READY: {
-        int result = meatloaf_peek_byte(m.channel, &m.byte, &m.last);
+        int result = m.network?ml_net_peek(m.channel,&m.byte,&m.last):meatloaf_peek_byte(m.channel, &m.byte, &m.last);
         if (result == 0) break; // worker runs independently, hold CLK until ready
         // Keep CLK asserted long enough for the host's turnaround detection.
         if (m.timer < 80 || !serial_port.in.clk) break;
@@ -268,7 +286,8 @@ void meatloaf_tick(void)
         break;
     case TX_ACK:
         if (!data) {
-            meatloaf_consume_byte(m.channel);
+            if(m.network) ml_net_consume(m.channel);
+            else meatloaf_consume_byte(m.channel);
             if (m.last) {
                 lines(true, true);
                 state(IDLE);

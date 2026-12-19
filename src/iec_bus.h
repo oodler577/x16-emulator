@@ -13,6 +13,9 @@ typedef enum {
 } iec_endpoint;
 
 extern bool iec_enabled;
+extern bool iec_srq_enabled;
+bool iec_bus_read_srq(void);
+void iec_bus_srq(iec_endpoint endpoint, bool released);
 bool iec_bus_register(iec_endpoint endpoint);
 bool iec_bus_present(iec_endpoint endpoint);
 void iec_bus_lines(iec_endpoint endpoint, bool clk_released, bool data_released);

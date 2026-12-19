@@ -19,12 +19,22 @@ def main():
     data = marker("MEATLOAF-MARKER")
     remote = marker("HTTP-PRG-MARKER")
     requests = []
+    aliases = {"example": "/archive", "demoprg": "/hello.prg", "$": "/archive"}
 
     class Handler(BaseHTTPRequestHandler):
         def handle_request(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             requests.append((self.command, self.path.lower(), body, self.headers.get("Content-Type")))
-            result = remote if self.path.lower() == "/hello.prg" else b"abc123"
+            if self.path.startswith("/resolve?"):
+                code = self.path.split("?", 1)[1].split("&", 1)[0]
+                assert self.headers.get("User-Agent", "").startswith("MEATLOAF/")
+                target = aliases.get(code)
+                self.send_response(302 if target else 404)
+                if target:
+                    self.send_header("Location", target)
+                self.end_headers()
+                return
+            result = remote if self.path.lower() in ("/hello.prg", "/archive/hello.prg", "/archive/sub/hello.prg", "/archive") else b"abc123"
             self.send_response(200)
             self.send_header("Content-Length", str(len(result)))
             self.end_headers()
@@ -35,6 +45,8 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"HTTP://127.0.0.1:{server.server_port}"
+    old_resolver = os.environ.get("X16EMU_MEATLOAF_RESOLVER")
+    os.environ["X16EMU_MEATLOAF_RESOLVER"] = url.lower()+"/resolve?"
     try:
         with tempfile.TemporaryDirectory(prefix="x16-meatloaf-") as td:
             work = Path(td)
@@ -51,6 +63,12 @@ def main():
                 run(a, work, opts, f'LOAD"HELLO.PRG",10\nSAVE"{url}/SAVE",10\nPRINT "POST-DONE"\n', [b"POST-DONE"])
                 assert ("POST", "/save", data, "application/octet-stream") in requests
                 print(f"ok - {mhz} MHz HTTP LOAD and raw SAVE POST", flush=True)
+                run(a, work, opts, 'LOAD"ML:DEMOPRG",10\nRUN\n', [b"HTTP-PRG-MARKER"])
+                run(a, work, opts, 'LOAD"ML:EXAMPLE/HELLO.PRG",10\nRUN\n', [b"HTTP-PRG-MARKER"])
+                run(a, work, opts, 'OPEN15,10,15,"CD:ML:EXAMPLE":CLOSE15\nLOAD"HELLO.PRG",10\nRUN\n', [b"HTTP-PRG-MARKER"])
+                run(a, work, opts + ["-meatloaf-url", "ML:EXAMPLE"], 'LOAD"HELLO.PRG",10\nRUN\n', [b"HTTP-PRG-MARKER"])
+                run(a, work, opts, 'LOAD"ML:$",10\nRUN\n', [b"HTTP-PRG-MARKER"])
+                print(f"ok - {mhz} MHz ML direct, path, CD mount, startup mount and root listing request", flush=True)
                 for method in ("POST", "PUT"):
                     run(a, work, opts,
                         f'10 OPEN 2,10,2,"{url}/API"\n'
@@ -77,6 +95,10 @@ def main():
             print("ok - reject orphan option, HostFS ID collision and legacy serial conflict", flush=True)
     finally:
         server.shutdown()
+        if old_resolver is None:
+            os.environ.pop("X16EMU_MEATLOAF_RESOLVER", None)
+        else:
+            os.environ["X16EMU_MEATLOAF_RESOLVER"] = old_resolver
 
 
 if __name__ == "__main__":

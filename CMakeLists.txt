@@ -182,6 +182,7 @@ set(X16_SOURCES
     src/serial.c
     src/meatloaf_device.cpp
     src/meatloaf_iec.c
+    src/meatloaf_network.c
     src/iec_bus.c
     src/iec_drive.c
     src/ieee.c
@@ -395,6 +396,8 @@ endif()
 
 # Shared IEC resolver test, independent of host ROM and frontend.
 if(BUILD_SERIALCARD_TESTS AND NOT EMSCRIPTEN)
-    add_executable(iec_bus_test tests/iec_bus_test.c src/iec_bus.c)
+    add_executable(iec_bus_test tests/iec_bus_test.c src/iec_bus.c src/via.c)
     target_include_directories(iec_bus_test PRIVATE src)
+    target_link_libraries(iec_bus_test PRIVATE SDL2::SDL2)
+    target_compile_definitions(iec_bus_test PRIVATE SDL_MAIN_HANDLED)
 endif()

@@ -22,6 +22,7 @@ bool net_socket_refused(net_socket *n) { (void)n;return false; }
 bool net_socket_established(net_socket *n) { (void)n;return false; }
 size_t net_socket_available(net_socket *n) { (void)n;return 0; }
 size_t net_socket_space(net_socket *n) { (void)n;return 0; }
+size_t net_socket_pending(net_socket *n) { (void)n;return 0; }
 int net_socket_read(net_socket *n) { (void)n;return -1; }
 bool net_socket_write(net_socket *n,unsigned char v) { (void)n;(void)v;return false; }
 #else
@@ -673,6 +674,10 @@ size_t net_socket_space(net_socket *n)
     // Flow-control checks need a snapshot. The enqueue operation rechecks
     // capacity under the mutex before it changes the queue.
     return n ? QUEUE_SIZE-atomic_load_explicit(&n->tx_count,memory_order_relaxed) : 0;
+}
+size_t net_socket_pending(net_socket *n)
+{
+    return n ? atomic_load_explicit(&n->tx_count,memory_order_relaxed) : 0;
 }
 int net_socket_read(net_socket *n)
 {

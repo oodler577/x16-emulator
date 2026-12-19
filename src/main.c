@@ -432,7 +432,9 @@ usage()
 	printf("-meatloaf [native IEC HTTP and local file device]\n");
 	printf("-meatloaf-device <8-15>  Default 10.\n");
 	printf("-meatloaf-root <directory>  Explicit local file root.\n");
-	printf("-meatloaf-url <http(s) URL>  Initial network directory.\n");
+	printf("-meatloaf-url <http(s) URL or ML:code>  Initial network directory.\n");
+	printf("-meatloaf-network  Enable native TCP/Telnet IEC network device 16.\n");
+	printf("-iec-srq  Enable IEC service request input on VIA1 CB1.\n");
 	printf("-meatloaf-readonly  Disable local and HTTP writes.\n");
 	printf("-iec-trace <new-csv-file>\n");
 	printf("\tRecord IEC transitions in X16 clock cycles.\n");
@@ -1111,6 +1113,8 @@ main(int argc, char **argv)
             const char **option = !strcmp(argv[0], "-meatloaf-root") ? &meatloaf_root : &meatloaf_url;
             if (*option) usage();
             *option = argv[1]; argc -= 2; argv += 2;
+        } else if (!strcmp(argv[0], "-meatloaf-network")) {
+            meatloaf_network_enabled = true; argc--; argv++;
         } else if (!strcmp(argv[0], "-meatloaf-readonly")) {
             meatloaf_readonly = true; argc--; argv++;
         } else if (!strcmp(argv[0], "-iec")) {
@@ -1129,7 +1133,9 @@ main(int argc, char **argv)
 			iec_writeback = argv[1];
 			argc -= 2;
 			argv += 2;
-		} else if (!strcmp(argv[0], "-iec-trace")) {
+		} else if (!strcmp(argv[0], "-iec-srq")) {
+            iec_srq_enabled = true; argc--; argv++;
+        } else if (!strcmp(argv[0], "-iec-trace")) {
 			if (argc < 2 || iec_trace || argv[1][0] == '-') usage();
 			iec_trace = argv[1];
 			argc -= 2;
@@ -1296,9 +1302,9 @@ main(int argc, char **argv)
 		}
 	}
 
-	if ((iec_trace && !iec_model && !meatloaf) || (iec_writeback && !iec_model) ||
+	if (((iec_trace || iec_srq_enabled) && !iec_model && !meatloaf) || (iec_writeback && !iec_model) ||
         ((iec_model || meatloaf) && has_serial) ||
-        (!meatloaf && (meatloaf_unit_set || meatloaf_root || meatloaf_url || meatloaf_readonly))) {
+        (!meatloaf && (meatloaf_unit_set || meatloaf_root || meatloaf_url || meatloaf_readonly || meatloaf_network_enabled))) {
         fprintf(stderr, "IEC: invalid peripheral options or legacy -serial conflict.\n");
 		return 1;
 	}
@@ -1331,6 +1337,10 @@ main(int argc, char **argv)
 	}
 
     if (meatloaf) {
+        if (meatloaf_network_enabled && ieee_unit == 16 && (using_hostfs || prg_path)) {
+            fprintf(stderr,"Meatloaf: network device 16 conflicts with HostFS or PRG autoload.\n");
+            return 1;
+        }
         if ((iec_model && meatloaf_unit == iec_unit) ||
             (sdcard_path && meatloaf_unit == 8) ||
             (meatloaf_unit == ieee_unit && (using_hostfs || prg_path))) {
@@ -1342,6 +1352,7 @@ main(int argc, char **argv)
             return 1;
         }
         fprintf(stderr, "Meatloaf: native IEC device %u%s\n", meatloaf_unit, meatloaf_readonly ? " (read-only)" : "");
+        if(meatloaf_network_enabled) fprintf(stderr,"Meatloaf: TCP/Telnet network device 16, SRQ %s\n",iec_srq_enabled?"enabled":"disabled");
     }
     if (iec_trace && !iec_open_trace(iec_trace)) { iec_close(); return 1; }
 
