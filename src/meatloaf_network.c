@@ -9,15 +9,15 @@
 #include <string.h>
 #include <SDL.h>
 
-enum { RX_CAP=16384, TX_CAP=16384, SUCCESS=1, EOF_ERROR=136,
+enum { RX_CAP=16384, TX_CAP=16384, UDP_CAP=8192, SUCCESS=1, EOF_ERROR=136,
        GENERAL_ERROR=144, BAD_SPEC=165, NOT_CONNECTED=207 };
 typedef struct {
     net_socket *socket;
-    bool open, telnet, translate, closing;
+    bool open, telnet, udp, translate, closing, udp_pending, udp_overflow;
     uint32_t close_started;
     uint8_t error, tel_state, tel_op;
-    uint8_t rx[RX_CAP], tx[TX_CAP];
-    unsigned rx_head, rx_count, tx_head, tx_count, reading;
+    uint8_t rx[RX_CAP], tx[TX_CAP], datagram[UDP_CAP];
+    unsigned rx_head, rx_count, tx_head, tx_count, reading, datagram_len;
     uint8_t remote_opt[256], local_opt[256];
 } channel;
 static channel channels[15];
@@ -109,19 +109,50 @@ static int tel_input(channel *c,uint8_t b)
     }
     return -1;
 }
+static void queue_udp(channel *c)
+{
+    if(!c->udp_pending||c->datagram_len+2>TX_CAP-c->tx_count) return;
+    push_tx(c,(uint8_t)(c->datagram_len>>8));
+    push_tx(c,(uint8_t)c->datagram_len);
+    for(unsigned i=0;i<c->datagram_len;i++) push_tx(c,c->datagram[i]);
+    c->datagram_len=0; c->udp_pending=false;
+}
 static void service(channel *c)
 {
     if(!c->open) return;
     int state=net_socket_state(c->socket);
     if(state==NET_FAILED) c->error=NOT_CONNECTED;
     else if(state==NET_CLOSED) c->error=EOF_ERROR;
+    if(c->udp) queue_udp(c);
     while(c->tx_count&&net_socket_write(c->socket,c->tx[c->tx_head])) {
         c->tx_head=(c->tx_head+1)%TX_CAP; c->tx_count--;
     }
     if(c->closing) {
-        if((!c->tx_count&&!net_socket_pending(c->socket)) ||
+        if((!c->udp_pending&&!c->tx_count&&!net_socket_pending(c->socket)) ||
            (state!=NET_CONNECTED&&state!=NET_DIALING) ||
            SDL_GetTicks()-c->close_started>=4000) reset_channel(c);
+        return;
+    }
+    if(c->udp) {
+        // One datagram per IEC write transaction. The transport supplies a
+        // complete length-prefixed packet atomically; expose one at a time.
+        if(!c->rx_count&&net_socket_available(c->socket)>=2) {
+            int high=net_socket_read(c->socket), low=net_socket_read(c->socket);
+            unsigned len=((unsigned)high<<8)|(unsigned)low;
+            if(high<0||low<0||len>UDP_CAP||net_socket_available(c->socket)<len) {
+                c->error=GENERAL_ERROR; net_socket_disconnect(c->socket); return;
+            }
+            c->rx_head=0;
+            for(unsigned i=0;i<len;i++) {
+                int b=net_socket_read(c->socket);
+                if(c->translate) {
+                    if(b>='a'&&b<='z') b-=32;
+                    else if(b>='A'&&b<='Z') b+=128;
+                }
+                c->rx[i]=(uint8_t)b;
+            }
+            c->rx_count=len;
+        }
         return;
     }
     // Leave room to answer one Telnet option. The underlying worker applies
@@ -191,8 +222,8 @@ void ml_net_open(unsigned n,const char *raw)
     char *host=strstr(spec,"://");
     if(!host) { c->error=BAD_SPEC; return; }
     *host=0; host+=3;
-    c->telnet=eq(spec,"telnet");
-    if(!c->telnet&&!eq(spec,"tcp")) { c->error=BAD_SPEC; return; }
+    c->telnet=eq(spec,"telnet"); c->udp=eq(spec,"udp");
+    if(!c->telnet&&!c->udp&&!eq(spec,"tcp")) { c->error=BAD_SPEC; return; }
     char *port=NULL;
     if(*host=='[') {
         char *close=strchr(++host,']');
@@ -211,7 +242,7 @@ void ml_net_open(unsigned n,const char *raw)
         c->error=BAD_SPEC; return;
     }
     if(!c->socket) c->socket=net_socket_create();
-    c->open=net_socket_connect(c->socket,host,port);
+    c->open=net_socket_open(c->socket,host,port,c->udp?NET_UDP:NET_TCP,NULL,NULL);
     c->error=c->open?SUCCESS:NOT_CONNECTED;
     status_ch=n; command_error=0;
 }
@@ -221,7 +252,7 @@ void ml_net_close(unsigned n)
         channel *c=&channels[n];
         // CLOSE must not discard data just accepted from PRINT#. Drain the
         // host queue asynchronously, with a bounded wall-clock deadline.
-        if(c->open&&(c->tx_count||net_socket_pending(c->socket))) {
+        if(c->open&&(c->udp_pending||c->tx_count||net_socket_pending(c->socket))) {
             c->closing=true; c->close_started=SDL_GetTicks(); c->rx_count=c->reading=0;
         } else reset_channel(c);
     }
@@ -245,12 +276,27 @@ bool ml_net_write(unsigned n,uint8_t b)
         if(b>=0x41&&b<=0x5a) b+=32;
         else if(b>=0xc1&&b<=0xda) b-=128;
     }
+    if(c->udp) {
+        if(c->udp_pending) return false;
+        if(c->datagram_len<UDP_CAP) c->datagram[c->datagram_len++]=b;
+        else c->udp_overflow=true;
+        return true;
+    }
     if(c->tx_count>TX_CAP-(c->telnet&&b==255?2u:1u)) return false;
     push_tx(c,b);
     if(c->telnet&&b==255) push_tx(c,b);
     return true;
 }
-void ml_net_end_write(unsigned n) { if(n==15&&(command_len||command_overflow)) execute(); }
+void ml_net_end_write(unsigned n)
+{
+    if(n==15) {
+        if(command_len||command_overflow) execute();
+    } else if(channels[n].udp) {
+        channel *c=&channels[n];
+        if(c->udp_overflow) { c->error=GENERAL_ERROR; c->datagram_len=0; c->udp_overflow=false; }
+        else if(c->datagram_len) { c->udp_pending=true; queue_udp(c); }
+    }
+}
 void ml_net_begin_talk(unsigned n)
 {
     if(n<15) { service(&channels[n]); channels[n].reading=channels[n].closing?0:channels[n].rx_count; return; }

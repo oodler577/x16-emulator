@@ -83,7 +83,7 @@ jobs:
         run: |
           mkdir serial-network-linux
           cp build/x16emu LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.sh packaging/start-gopher.sh serial-network-linux/
-          cp IEC.md serial-network-linux/
+          cp IEC.md docs/MEATLOAF-FIRMWARE.md serial-network-linux/
           cp -r demos/meatloaf serial-network-linux/
           cp src/extern/chips/LICENSE serial-network-linux/LICENSE-chips.txt
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-linux/
@@ -161,7 +161,7 @@ jobs:
         run: |
           mkdir serial-network-windows
           cp build/x16emu.exe LICENSE SERIAL-NETWORK.md build/*.tap build/*.log packaging/README-FIRST.txt packaging/start-serial-network.bat packaging/start-gopher.bat serial-network-windows/
-          cp IEC.md serial-network-windows/
+          cp IEC.md docs/MEATLOAF-FIRMWARE.md serial-network-windows/
           cp -r demos/meatloaf serial-network-windows/
           cp src/extern/chips/LICENSE serial-network-windows/LICENSE-chips.txt
           cp demos/x16net/{x16net.bin,x16net-gopher.prg,GOPHER.md,LICENSE-x16net.txt,PROVENANCE.json,SHA256SUMS} serial-network-windows/
@@ -218,6 +218,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --latest \
+          release_flags=(--latest)
+          if [[ "$RELEASE_TAG" == *-preview.* ]]; then release_flags=(--prerelease --latest=false); fi
+          gh release create "$RELEASE_TAG" --verify-tag "${release_flags[@]}" \
             --title "X16 serial/network emulator overlay ${RELEASE_TAG#serial-network-v}" \
             --notes-file packaging/RELEASE-NOTES.md release-assets/*

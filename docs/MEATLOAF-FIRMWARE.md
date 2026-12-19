@@ -13,6 +13,18 @@ The boot log reports setup complete and attachment of printer 4, drive 8
 (drives 9–15 disabled), network 16, clock 29 and control 30.
 The firmware was not tested on a physical board.
 
+The unmodified official S3 Pro image (flasher ZIP SHA-256
+`42f3ceaa743c86e1e88ceb6bf66bc64f71648aeb2faa9284807258ccd136788f`,
+merged flash SHA-256
+`efd0be0144ef0edf1efc1191c1a452941ccdbfecb877dc7944ce1dca9b93bba5`)
+also acknowledged a simulated IEC ATN assertion and release on DATA.
+The GPIO/lockstep prototype granted 1000 successive 1 us intervals in
+0.232 seconds on the Linux host (232 times their real-time duration).
+This measures the current socket-based grant loop, not overall emulation
+speed or the limit of an optimized bridge. The independently reproducible
+probe is `tools/probe_meatloaf_firmware.py`; run it with `--help` for
+image preparation and runtime arguments. Firmware files are not bundled.
+
 ## Remaining execution work
 
 - ESP emulator's native binary is available for Linux/macOS, and a WASM
@@ -24,7 +36,8 @@ The firmware was not tested on a physical board.
   skip line transitions. Determine whether native emulation beside the X16
   can meet acceptable wall-time throughput. If a socket-based bridge is
   too slow, evaluate a local WASM integration or other low-overhead bridge.
-- Prove IEC acknowledgment, then directory and PRG transfers, then
+- Extend the successful isolated IEC acknowledgment probe to real bus
+  integration, then directory and PRG transfers, then
   networking using a restricted local fixture, and only then enable runtime
   firmware selection in the launcher. Firmware owns all of its devices.
   Reject collisions with the X16 HostFS, SD, 1541 and any PRG loader.
@@ -32,6 +45,6 @@ The firmware was not tested on a physical board.
 - Preserve existing native mode until actual firmware is working on Windows
   and Linux. Do not present any unsupported firmware image field as usable.
 
-The boot experiment establishes binary execution. It does not yet prove
-IEC electrical timing, full firmware peripheral compatibility, Wi-Fi
+The boot experiment establishes binary execution. It and isolated GPIO acknowledgment do not yet prove
+integrated IEC electrical timing, full firmware peripheral compatibility, Wi-Fi
 configuration or integrated X16 application execution.

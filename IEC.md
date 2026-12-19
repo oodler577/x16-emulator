@@ -148,8 +148,10 @@ URL or code does not change the mounted directory.
 
 Device 16 is independent of the drive number. No legacy -serial, and no
 HostFS or PRG autoload using device 16. It coexists with both serial network
-cards. TCP and basic Telnet client streams use the threaded host socket
-transport. Channel 15 accepts STATUS,n and STATUSB,n (binary pending low,
+cards. TCP, basic Telnet client streams and connected UDP use the threaded host
+socket transport. Each completed IEC write becomes a UDP datagram (up to
+8192 bytes). UDP is client-only and does not implement firmware listener/bind
+commands. Channel 15 accepts STATUS,n and STATUSB,n (binary pending low,
 pending high, connected, error), and SETTRANS,n,0 or 4. Received payload is
 raw by default; Telnet strips protocol negotiation and escapes IAC.
 Additional network protocols, advanced Telnet options, device ID changes,
@@ -157,6 +159,8 @@ and other network commands are not implemented.
 
     OPEN 2,16,2,"TCP://HOST:PORT"
     OPEN 15,16,15,"STATUSB,2"
+
+For UDP, use a URL such as UDP://HOST:PORT in OPEN instead.
 
 The optional -iec-srq models the active-low SRQ bus (IEC pin 1), wired to
 VIA1 CB1 on the X16. PCR bit 4 controls edge selection; IFR/IER bit 4

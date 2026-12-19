@@ -65,5 +65,38 @@ def main():
                 assert any(line.endswith(",0") for line in lines)==srq
                 print(f"ok - {mhz} MHz {protocol} network channel, binary status, payload and SRQ={srq}", flush=True)
 
+    # Connected UDP uses one datagram for each IEC LISTEN transaction, and
+    # status/READ do not merge separate incoming datagrams.
+    for mhz in ("2", "8"):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as server:
+            work=Path(tmp)
+            server.bind(("127.0.0.1",0))
+            server.settimeout(25)
+            peer=[]
+            def fixture_udp():
+                try:
+                    data,addr=server.recvfrom(1024)
+                    peer.append(data)
+                    server.sendto(b"MEAT-UDP",addr)
+                    server.sendto(b"SECOND",addr)
+                except OSError as exc:
+                    peer.append(str(exc))
+            thread=threading.Thread(target=fixture_udp,daemon=True)
+            thread.start()
+            port=server.getsockname()[1]
+            run(a,work,["-mhz",mhz,"-meatloaf","-meatloaf-network","-iec-srq","-serialcard","-calypsocard"],
+                f'10 OPEN2,16,2,"UDP://127.0.0.1:{port}":PRINT#2,"ACK";\n'
+                '20 OPEN15,16,15,"STATUSB,2"\n'
+                '30 GET#15,A$:GET#15,B$:GET#15,C$:GET#15,D$:CLOSE15\n'
+                '40 IF ASC(A$+CHR$(0))=0 THEN GOTO20\n'
+                '50 S$=""\n'
+                '60 GET#2,A$:S$=S$+A$:IFST=0THEN60\n'
+                '70 PRINT S$:I=I+1:IF I<2 THEN GOTO20\n'
+                '80 CLOSE2:PRINT CHR$(79);CHR$(75);CHR$(33)\nRUN\n',
+                [b"MEAT-UDP",b"SECOND",b"OK!"])
+            thread.join(3)
+            assert peer==[b"ACK"],peer
+            print(f"ok - {mhz} MHz UDP datagram boundaries, both serial cards enabled",flush=True)
+
 if __name__ == "__main__":
     main()

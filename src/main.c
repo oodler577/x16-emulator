@@ -433,7 +433,7 @@ usage()
 	printf("-meatloaf-device <8-15>  Default 10.\n");
 	printf("-meatloaf-root <directory>  Explicit local file root.\n");
 	printf("-meatloaf-url <http(s) URL or ML:code>  Initial network directory.\n");
-	printf("-meatloaf-network  Enable native TCP/Telnet IEC network device 16.\n");
+	printf("-meatloaf-network  Enable native TCP/Telnet/UDP IEC network device 16.\n");
 	printf("-iec-srq  Enable IEC service request input on VIA1 CB1.\n");
 	printf("-meatloaf-readonly  Disable local and HTTP writes.\n");
 	printf("-iec-trace <new-csv-file>\n");
@@ -1352,7 +1352,7 @@ main(int argc, char **argv)
             return 1;
         }
         fprintf(stderr, "Meatloaf: native IEC device %u%s\n", meatloaf_unit, meatloaf_readonly ? " (read-only)" : "");
-        if(meatloaf_network_enabled) fprintf(stderr,"Meatloaf: TCP/Telnet network device 16, SRQ %s\n",iec_srq_enabled?"enabled":"disabled");
+        if(meatloaf_network_enabled) fprintf(stderr,"Meatloaf: TCP/Telnet/UDP network device 16, SRQ %s\n",iec_srq_enabled?"enabled":"disabled");
     }
     if (iec_trace && !iec_open_trace(iec_trace)) { iec_close(); return 1; }
 

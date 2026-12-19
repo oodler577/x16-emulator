@@ -14,6 +14,11 @@ To use ROMTERM or another program:
   Windows: x16emu.exe -rom rom.bin -serialcard -prg ROMTERM.PRG -run
   Linux:   ./x16emu -rom rom.bin -serialcard -prg ROMTERM.PRG -run
 
+For native Meatloaf short codes: x16emu -meatloaf -meatloaf-url ML:X16FILES
+Then LOAD"$",10 and LIST. See IEC.md for the IEC network device, optional
+SRQ and the bundled meatloaf/PTERM-X16.PRG. The original firmware runtime
+and 1571 burst mode are not included.
+
 Supply ROMTERM yourself. Choose UART $9FE0, 115200, RTS/CTS and ASCII.
 Wi-Fi configuration is a MOCK; connections use your host's network and DNS.
 Try AT and ATI. See SERIAL-NETWORK.md for Telnet, TLS, SSH, incoming connections,
