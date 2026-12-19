@@ -14,17 +14,21 @@ class Server:
         self.sock.bind(('127.0.0.1',0)); self.port=self.sock.getsockname()[1]
         self.sock.settimeout(5)
         if not udp: self.sock.listen()
-        self.error=None
+        self.error=None; self.accepted=threading.Event()
         def run():
             try:
                 if udp: handle(self.sock)
                 else:
-                    conn,_=self.sock.accept()
+                    try: conn,_=self.sock.accept()
+                    finally: self.accepted.set()
                     with conn: conn.settimeout(5); handle(conn)
             except Exception as exc: self.error=exc
         self.thread=threading.Thread(target=run,daemon=True); self.thread.start()
     def __enter__(self): return self
     def __exit__(self,*args):
+        # A connection made just now may still wait in the listen queue: closing
+        # the listener first would fail the accept.
+        if not args[0] and self.sock.type==socket.SOCK_STREAM: self.accepted.wait(5)
         self.sock.close(); self.thread.join(6)
         if not args[0]:
             if self.thread.is_alive(): raise AssertionError('server did not finish')
@@ -139,9 +143,9 @@ class Protocols(unittest.TestCase):
             self.assertTrue(self.c.command(f'ATC{first}'.encode()).endswith(b'OK\r\n'))
             self.c.send(b'ATT3\rone'); self.assertEqual(self.line(),b'OK')
             got={}; deadline=time.monotonic()+5
-            while len(got)<2 and time.monotonic()<deadline:
+            while sum(map(len,got.values()))<6 and time.monotonic()<deadline:
                 _,packet,data=self.xon()
-                if data: got[packet]=data
+                if data: got[packet]=got.get(packet,b'')+data # an echo may come in parts
             self.assertEqual(got,{first&255:b'one',second&255:b'two'})
             self.assertTrue(self.c.command(f'ATC{second+1000}'.encode()).endswith(b'ERROR\r\n'))
             # 256 NULs finish an ATTn left waiting; the command line ignores the rest,
