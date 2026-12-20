@@ -1,4 +1,4 @@
-R49 Serial/Network Overlay 0.6.0-preview.2 for Windows x64 and Linux x86-64.
+R49 Serial/Network Overlay 0.6.0-preview.3 for Windows x64 and Linux x86-64.
 
 - Experimental preview; the stable release remains 0.5.0.
 - Retains overlay 0.5.0, including Andrew Gillham's multi-connection modem
@@ -11,7 +11,11 @@ R49 Serial/Network Overlay 0.6.0-preview.2 for Windows x64 and Linux x86-64.
   GET/HEAD/POST/PUT, header and body commands, response status and raw bytes.
   Reference: official Meatloaf S3 Pro 1.4.985e6f45, build 20261219.00.
   This is not an ESP32 firmware runtime.
-- New ML: short-code resolution in startup URLs, CD and direct LOAD.
+- ML: short-code resolution in startup URLs, CD and direct LOAD.
+- Windows native Meatloaf uses the portable CA bundle for both HTTPS requests
+  and official ML: short-code resolution. TLS certificate verification remains enabled.
+  The portable package is tested against live HTTP/HTTPS/ML PRG loads and subsequent
+  loads after a PETSGI mount at 2 and 8 MHz.
 - Optional IEC SRQ line connected to VIA1 CB1. Native IEC device 16
   supports TCP, basic Telnet and connected UDP; includes PTERM-X16.PRG,
   an X16-native terminal using IRQ notification and fallback polling.
@@ -36,4 +40,4 @@ Physical Meatloaf firmware and alternate ROM combinations remain unverified.
 CI gates publication on Windows and Linux UART, modem, TCP, Calypso,
 Meatloaf/IEC and Gopher tests, plus the pinned Gillham guest matrix.
 
-[Changes since 0.5.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.5.0...serial-network-v0.6.0-preview.2)
+[Changes since 0.5.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.5.0...serial-network-v0.6.0-preview.3)

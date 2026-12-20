@@ -180,6 +180,14 @@ jobs:
           set -o pipefail
           python tests/test_emulator_serialcard.py --emulator build/extracted-windows/x16emu.exe --rom build/test-rom.bin --clean-path | tee serial-network-windows/package-smoke.tap
           X16EMU="$PWD/build/extracted-windows/x16emu.exe" X16ROM="$PWD/build/test-rom.bin" python tests/test_gopher_demo.py
+      - name: Verify live native HTTP HTTPS ML and mounted session on portable Windows
+        shell: powershell
+        run: python -u tests/test_portable_meatloaf_live.py --candidate build/extracted-windows/x16emu.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-live-evidence
+          path: native-live-evidence/**
       - uses: actions/upload-artifact@v4
         if: always()
         with:
