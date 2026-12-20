@@ -42,8 +42,9 @@ class AuditedCosim(Cosim):
 
 
 class FastMaster(IECMaster):
-    def __init__(self, bus):
+    def __init__(self, bus, slow_filename=False):
         super().__init__(bus)
+        self.slow_filename=slow_filename
         self.rx_bytes = self.tx_bytes = 0
         self.periods = []
 
@@ -133,13 +134,19 @@ class FastMaster(IECMaster):
         return value, eoi
 
     def fast_filename(self, name):
-        self.preamble()
+        # Deliberate diagnostic split: conventional OPEN/LISTEN can be
+        # used to isolate fast TALK reads when fast LISTEN remains broken.
+        if not self.slow_filename:
+            self.preamble()
         self.attention()
         self.send_byte(0x28)
         self.send_byte(0xf0)
         self.set(ATN, 1)
         self.delay(100)
         for i, value in enumerate(name):
+            if self.slow_filename:
+                self.send_byte(value,eoi=i==len(name)-1)
+                continue
             edges = []
             data,srq = self.bus.pins[DATA],self.bus.pins[SRQ]
             self.set(CLK, 1)
@@ -184,6 +191,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for item in ("esp-emu","image","log","reference"):
         p.add_argument("--"+item,required=True,type=Path)
+    p.add_argument("--slow-filename",action="store_true",
+                   help="Isolate actual fast TALK reads using standard IEC OPEN filename writes")
+    p.add_argument("--directory-first",action="store_true",
+                   help="Start with a directory before any fast status transaction")
     a = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="meatloaf-fast-serial-") as td:
         flash = Path(td)/"flash.bin"
@@ -206,15 +217,16 @@ def main():
                     sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                     bus=AuditedCosim(sock)
                     bus.register()
-                    master=FastMaster(bus)
+                    master=FastMaster(bus,a.slow_filename)
                     started=time.monotonic()
                     origin=bus.clock
-                    master.read_status()
+                    if not a.directory_first:
+                        master.read_status()
                     master.read_directory()
                     master.read_prg("WEDGE",a.reference)
                     IECMaster(bus).read_status() # standard fallback after fast transactions
                     bus.grant(1000000) # final ClockSync audit
-                    print(f"Fast serial end-to-end: TX={master.tx_bytes}, RX={master.rx_bytes}, "
+                    print(f"Fast serial ({'standard' if a.slow_filename else 'fast'} OPEN) end-to-end: TX={master.tx_bytes}, RX={master.rx_bytes}, "
                           f"half-period {min(master.periods)}..{max(master.periods)} ns, "
                           f"elapsed {(bus.clock-origin)/1e9:.3f}s virtual, "
                           f"{time.monotonic()-started:.2f}s wall; standard fallback PASS",flush=True)
