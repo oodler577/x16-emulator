@@ -14,8 +14,15 @@
 
 static FILE *request, *response;
 static bool active;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+static bool srq_released = true;
+#endif
 static unsigned last_lines = 7;
 static uint64_t elapsed_ns;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+static iec_firmware_exchange_fn callback;
+void iec_firmware_probe_set_callback(iec_firmware_exchange_fn fn) { callback = fn; }
+#endif
 
 static FILE *open_pipe(const char *name, const char *mode) {
     const char *value = getenv(name);
@@ -37,6 +44,9 @@ bool iec_firmware_probe_attach(void) {
     // Only supervised dummy-video runs may attach this synchronous endpoint.
     const char *driver = getenv("SDL_VIDEODRIVER");
     if (!driver || strcmp(driver, "dummy") != 0) return false;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (callback) return iec_bus_register(IEC_BUS_FIRMWARE_PROBE);
+#endif
     request = open_pipe("X16_RESEARCH_IEC_TX_FD", "w");
     response = open_pipe("X16_RESEARCH_IEC_RX_FD", "r");
     if (!request || !response) return false;
@@ -48,6 +58,19 @@ bool iec_firmware_probe_attach(void) {
 // levels at the instruction boundary. Return firmware CLK/DATA outputs.
 static void exchange(unsigned levels) {
     unsigned inputs;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (callback) {
+        if (!callback(elapsed_ns, levels, &inputs) || inputs > 65535 ||
+            (!iec_srq_enabled && inputs > 3)) fail();
+        // Counted alternating SRQ edges are for CB1 notification only. The
+        // VIA latches each edge, including a complete pulse in one grant;
+        // this is not a CBM burst shifter or sub-instruction DATA latch.
+        for (unsigned n = inputs >> 2; n; --n) {
+            srq_released = !srq_released;
+            iec_bus_srq(IEC_BUS_FIRMWARE_PROBE, srq_released);
+        }
+    } else
+#endif
     if (fprintf(request, "%" PRIu64 " %u\n", elapsed_ns, levels) < 0 ||
         fflush(request) || fscanf(response, "%u", &inputs) != 1 ||
         inputs > 3) fail();
@@ -57,7 +80,11 @@ static void exchange(unsigned levels) {
 }
 
 void iec_firmware_probe_step(unsigned clocks, unsigned host_mhz) {
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (!request && !callback) return;
+#else
     if (!request) return;
+#endif
     unsigned levels = (!serial_port.in.atn << 2) |
                       (serial_port.in.clk << 1) | serial_port.in.data;
     if (!active) {
@@ -68,7 +95,11 @@ void iec_firmware_probe_step(unsigned clocks, unsigned host_mhz) {
     }
     // Research accepts exactly 2 or 8 MHz, both integral ns/cycle.
     elapsed_ns += (uint64_t)clocks * (1000 / host_mhz);
-    if (levels != last_lines) exchange(levels);
+    if (levels != last_lines
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        || (iec_srq_enabled && elapsed_ns >= 2000)
+#endif
+    ) exchange(levels);
 }
 
 void iec_firmware_probe_before_read(void) {
@@ -82,4 +113,7 @@ void iec_firmware_probe_reset(void) {
     }
     last_lines = 7;
     elapsed_ns = 0;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    srq_released = true;
+#endif
 }

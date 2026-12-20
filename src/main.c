@@ -630,7 +630,11 @@ void no_fluidsynth_warning(void)
 }
 
 int
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+x16_research_main(int argc, char **argv)
+#else
 main(int argc, char **argv)
+#endif
 {
 	char *rom_filename = "rom.bin";
 	char rom_path_data[PATH_MAX];
@@ -1316,7 +1320,11 @@ main(int argc, char **argv)
 		}
 	}
 
-	if (((iec_trace || iec_srq_enabled) && !iec_model && !meatloaf) || (iec_writeback && !iec_model) ||
+	if (((iec_trace || iec_srq_enabled) && !iec_model && !meatloaf
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+         && !(firmware_probe && iec_srq_enabled && !iec_trace)
+#endif
+         ) || (iec_writeback && !iec_model) ||
         ((iec_model || meatloaf) && has_serial) ||
         (!meatloaf && (meatloaf_unit_set || meatloaf_root || meatloaf_url || meatloaf_readonly || meatloaf_network_enabled))) {
         fprintf(stderr, "IEC: invalid peripheral options or legacy -serial conflict.\n");
@@ -1327,9 +1335,19 @@ main(int argc, char **argv)
         return 1;
     }
 #ifdef FIRMWARE_IEC_RESEARCH
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (!firmware_probe) {
+        fputs("The Node research addon requires -research-firmware-iec.\n", stderr);
+        return 1;
+    }
+#endif
     if (firmware_probe) {
         if (!no_ieee_intercept || using_hostfs || sdcard_path || prg_path || iec_model ||
-            meatloaf || has_serial || iec_srq_enabled || iec_trace || nvram_path ||
+            meatloaf || has_serial ||
+#ifndef FIRMWARE_IEC_RESEARCH_NODE
+            iec_srq_enabled ||
+#endif
+            iec_trace || nvram_path ||
             serialcard_requested || calypso_requested || (MHZ != 2 && MHZ != 8) ||
             !iec_firmware_probe_attach()) {
             fputs("Firmware research IEC requires supervised dummy video, -nohostfs, 2/8 MHz, and no other devices.\n", stderr);
@@ -1510,6 +1528,10 @@ main(int argc, char **argv)
 #ifdef __EMSCRIPTEN__
 	emscripten_cancel_main_loop();
 	emscripten_set_main_loop(emscripten_main_loop, 0, 1);
+#elif defined(FIRMWARE_IEC_RESEARCH_NODE)
+    // Single supervised Node process owns the initialized guest and advances
+    // it in bounded slices, so the host event loop can service its runtime.
+    return 0;
 #else
 	emulator_loop(NULL);
 #endif
@@ -1803,11 +1825,26 @@ emscripten_main_loop(void) {
 }
 
 
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+static unsigned research_slice_budget;
+bool x16_research_slice(unsigned max_cycles) {
+    research_slice_budget = max_cycles;
+    return emulator_loop(NULL) != NULL;
+}
+int x16_research_close(void) {
+    main_shutdown();
+    return iec_close() ? 0 : 1;
+}
+#endif
+
 void *
 emulator_loop(void *param)
 {
 	uint32_t old_clockticks6502 = clockticks6502;
 	for (;;) {
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        if (research_slice_budget == 0) return (void *)1;
+#endif
 		if (smc_requested_reset) machine_reset();
 
 		if (testbench && regs.pc == 0xfffd){
@@ -1939,6 +1976,9 @@ emulator_loop(void *param)
 		step6502();
 		uint32_t clocks = clockticks6502 - old_clockticks6502;
 		old_clockticks6502 = clockticks6502;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        research_slice_budget = clocks >= research_slice_budget ? 0 : research_slice_budget - clocks;
+#endif
 		bool new_frame = false;
 		via1_step(clocks);
 		vera_spi_step(MHZ, clocks);
@@ -2043,6 +2083,9 @@ emulator_loop(void *param)
 					printf("%c", c);
 				}
 				fflush(stdout);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+                if (iec_firmware_node_echo(c)) break;
+#endif
 			}
 
 			if (regs.pc == 0xffcf) {

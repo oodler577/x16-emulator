@@ -52,7 +52,10 @@ static void stop_irq(void)
 static int read_status(void)
 {
     int n;
-    if (cbm_open(STATUS_LFN,NET_DEVICE,15,"STATUSB,2")) return -1;
+    // Real firmware's command tokenizer is case-sensitive after converting
+    // PETSCII to UTF-8; cc65 lowercase emits the corresponding PETSCII bytes.
+    // Native Meatloaf accepts either spelling.
+    if (cbm_open(STATUS_LFN,NET_DEVICE,15,"statusb,2")) return -1;
     n=cbm_read(STATUS_LFN,status,sizeof status);
     cbm_close(STATUS_LFN);
     return n==sizeof status?0:-1;

@@ -350,3 +350,135 @@ and a supported interactive runtime.
   tests, remains unchanged and passed at both 2 and 8 MHz. The launcher
   code and released preview remain untouched in this round; launcher
   documentation reflects the new research results.
+
+## Dec 19 interactive-runtime continuation (DC VM)
+
+The optional Linux-only `x16_firmware_node.node` module puts the X16
+interpreter in the same Node process as the published ESP WASM runtime,
+removing the synchronous pipe context switch at each VIA read. CPU stepping
+is bounded so network I/O can be serviced between slices. The original
+Meatloaf S3 Pro binary (1.4.985e6f45) and flash assets are unmodified.
+The verified TimeClaim/TimeWaiting path remains authoritative; a separate
+direct-clock/gpio_set_input experiment read correct WEDGE bytes but added
+two firmware transitions, so it was rejected and is not in this code.
+
+Build (Linux: SDL2/curl/libssh2/zlib, Node 22 and Node-API headers):
+
+```sh
+cmake -S . -B build-firmware-node \
+  -DFIRMWARE_IEC_RESEARCH=ON -DFIRMWARE_IEC_NODE_RESEARCH=ON \
+  -DENABLE_FLUIDSYNTH=OFF -DENABLE_LTO=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-firmware-node --target x16_firmware_node -j4
+```
+
+Use the existing probe flags plus
+`--node-addon build-firmware-node/x16_firmware_node.node`. In this
+**isolated diagnostic supervisor only**, `--mhz 2` now selects the
+hash- and instruction-signature-validated, four-operand R49 IEC timing
+copy automatically. The original ROM is never modified; unknown ROMs are
+rejected. `--retime-r49-iec` is a backwards-compatible explicit alias,
+and `--stock-r49-iec` deliberately reproduces the stock 2 MHz failure.
+Native `-meatloaf`, normal emulator launches and the launcher are not
+retimed. No Windows build is implied.
+
+Observed timings before concurrent network experiments (same full
+status+operation test, guest bridge only, excluding initial ESP boot):
+
+| Test | Pipe WASM (s) | In-process (s) | Virtual time (s) |
+| --- | ---: | ---: | ---: |
+| 8 MHz root LOAD/LIST | 139.13 | 23.34 | 1.992328 |
+| 8 MHz WEDGE LOAD | 43.36 | 11.80 | 1.052309 |
+| 2 MHz calibrated root LOAD/LIST | 44.02 | 19.17 | 2.454772 |
+| 2 MHz calibrated WEDGE LOAD | 21.49 | 14.31 | 2.090854 |
+
+In-process root directory and WEDGE results passed at both CPU settings.
+Full root traces match TCP-reference sequences (3,522 host and 16,138
+firmware transitions); WEDGE traces match previous verified sequences
+(2,880 host and 7,482 firmware). All strict audits reported zero late,
+scheduled-dropped or broadcast-dropped events. The complete 8 MHz
+root run was 32.40 s including boot versus 151.59 s for the pipe
+repeat. This is still not real-time/interactive; CPU/runtime throughput
+is now the major constraint, and all timings are observed VM results.
+
+### Real networking and SRQ notification
+
+The original firmware associated with the virtual Wi-Fi network using
+the clean image's default credentials and obtained an IPv4 address. A
+network-specific initial idle grant settles TimeClaim before the guest
+epoch; the X16 traffic still uses the 125 ns boundary tolerance and
+strict drop audit. The first attempt without this pre-roll failed a
+312 ns synchronization check; no tolerance was relaxed.
+
+The explicit network probe wrapper uses an official **local** esp-emu
+relay (tested 2.1.0) protected by an ephemeral token. For ML, only
+`api.meatloaf.cc` and `x16files.com` on ports 80/443 are allowed. For
+terminal, it binds a private loopback fixture, allows only its single
+test port, and does not enable LAN/public listeners. No ordinary
+firmware runs have networking enabled. No user credentials or persistent
+flash are used.
+
+```sh
+python3 tools/run_firmware_network_probe.py \
+  --relay /path/to/esp-emu-relay --mode ml-directory \
+  --wasm-module /path/to/esp_emu.js \
+  --node-addon build-firmware-node/x16_firmware_node.node \
+  --image /path/to/meatloaf.zip --rom /path/to/r49-rom.bin \
+  --x16emu build-firmware-research/x16emu --mhz 8 \
+  --output /tmp/ml-live
+```
+
+The actual firmware resolves `ML:X16DEMO64` via the public service and
+mounts `http://x16files.com/ml/x16demo.d64`. The guest subsequently uses
+`LOAD"$",8` and LIST. All nine expected PRGs were checked in order
+(FM, DHUNTER, PETINVADERS, PETAXIAN, TRAINYARD, TEHTRIZ, CRAZYPONG,
+X16CLOCK, STARFIELD). Independent disk digest:
+`d6dddc651d0ec0c815dad14d883e687d8e44e53e785bf72f2cbf61d22f9db550`.
+The clean repeat took 74.57 s including Wi-Fi boot, 36.90 s at the
+guest bridge; zero timing losses. This is a live read-only check,
+not the previously native resolver fixture.
+
+For `--mode terminal` the wrapper creates the fixture and sends
+PTERM-WELCOME. The pinned rebuilt X16-native PTERM PRG is deliberately
+loaded into RAM after BASIC initialization by the test harness (only
+the program load is bypassed; no network response is synthesized).
+The first HTTP PRG transfer test stalled after HTTP socket errors
+against the local fixture; that transfer is not represented as a PASS.
+The actual network device path identified a firmware case-sensitivity
+issue: the existing uppercase PETSCII STATUSB returned text status,
+while lowercase cc65 `statusb,2` produces the actual binary response.
+PTERM-X16 was rebuilt with that spelling; native terminal tests pass at
+2 and 8 MHz, with SRQ off and on.
+
+In the in-process experiment, firmware GPIO7 transitions are observed
+and queued to VIA1 CB1 in order, even when both edges of a pulse
+arrive in one grant. With SRQ selected, time is also advanced at
+instruction boundaries after accumulated 2 us (or one instruction,
+whichever is longer), so the guest's idle loop can receive notification.
+This is **SRQ service-request notification only**, not a bidirectional
+1571/C128 burst shifter. At 8 MHz the actual firmware returned the
+fixture's greeting and 46 GPIO7 transitions were captured/forwarded,
+with zero late/dropped events. The repeat via the reproducible network
+wrapper passed at 8 MHz (44 edges) and automatically calibrated
+2 MHz (28 edges), respectively 7.08 and 8.05 seconds at the guest
+bridge, 40.99 and 41.60 seconds including Wi-Fi boot. The first 2 MHz
+attempt closed the local fixture after receiving one guest byte; the
+test was corrected to keep the socket open, not to alter timing.
+The guest stops at the greeting; this does not prove bidirectional
+session behavior, disconnect UX or that the PTERM polling fallback
+was never used.
+
+The pinned firmware source's IEC_FP_FAST_SERIAL constant is a protocol
+identifier, with no other source references (not an enable switch).
+The guest VIA code still has a shift-register TODO and IEC DATA is
+wired to PB7/PB5 rather than CB2; only SRQ goes to CB1. Full burst
+compatibility requires an explicit hardware/wiring model and firmware
+implementation/negotiation validation. Do not advertise it on the
+basis of successful SRQ pulses.
+
+Native regression: research-enabled and research-disabled builds
+compiled; native file/HTTP/ML and network TCP/Telnet/UDP and terminal
+regressions passed. The native checkout remains unchanged. This
+research is headless, single-use, Linux-only: no continuous reset,
+persistent flash/SD, Windows or launcher release. The launcher must
+keep native Meatloaf as the working default and firmware/burst choices
+unavailable until those gates and interactive performance are met.

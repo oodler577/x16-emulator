@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Headless research only. Node owns the published esp-emu WASM instance,
-// with the original firmware and direct co-simulation boundary. X16 talks
-// to this process over its existing supervised pair of anonymous pipes.
+// with original firmware and direct co-simulation. X16 uses supervised
+// anonymous pipes or the optional research-only in-process addon.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 
-const [modulePath, flashPath, tracePath] = process.argv.slice(2);
+const [modulePath, flashPath, tracePath, addonPath, romPath, mhz, scriptPath, marker] = process.argv.slice(2);
 if (!modulePath || !flashPath || !tracePath) throw new Error("Expected WASM JS module, flash, trace");
 console.log = (...args) => console.error(...args); // stdout is the reply pipe
 const wasm = await import(pathToFileURL(modulePath));
@@ -16,17 +18,31 @@ emu.load_default_rom();
 emu.set_boot_from_rom(true);
 emu.load_firmware(fs.readFileSync(flashPath));
 
+const relay = process.env.X16_RESEARCH_RELAY_URL;
+const srqMode = process.env.X16_RESEARCH_SRQ === "1";
+if (relay) {
+    if (!addonPath || !/^ws:\/\/127\.0\.0\.1:[1-9][0-9]*\/\?token=[a-zA-Z0-9_-]{16,128}$/.test(relay))
+        throw new Error("Network experiment requires a local token-protected relay and Node addon");
+    // Original clean flash defaults, not personal networking credentials.
+    emu.set_wifi_config("meatloaf", "meatloaf");
+    emu.net_set_relay(relay);
+}
 const started = performance.now();
-let tail = "";
+let tail = "", bootReady = false, gotIP = false;
 while (performance.now() - started < 60000) {
     const s = emu.run_batch(100000);
     if (s) {
         process.stderr.write(s);
         tail = (tail + s).slice(-4096);
-        if (tail.includes("READY.")) break;
+        if (tail.includes("READY.")) bootReady = true;
+        if (tail.includes("IP_EVENT_STA_GOT_IP")) gotIP = true;
     }
+    if (bootReady && (!relay || gotIP)) break;
+    if (relay) await new Promise(resolve => setImmediate(resolve));
 }
-if (!tail.includes("READY.")) throw new Error("Firmware did not reach READY");
+if (!bootReady) throw new Error("Firmware did not reach READY");
+if (relay && !gotIP) throw new Error("Firmware did not associate and obtain an IP within the boot deadline");
+if (relay) console.error("Original firmware Wi-Fi association confirmed");
 const freq = emu.cycles_per_us();
 if (!Number.isInteger(freq) || ![80, 160, 240].includes(freq)) throw new Error("Unexpected ESP clock");
 const peer = "x16-iec";
@@ -82,7 +98,7 @@ function event(time, endpoint, pin, high) {
 }
 function flushTrace() { if (traceBuffer.length) fs.writeSync(trace, traceBuffer); traceBuffer = ""; }
 let origin, waitingStamp, pins = 0, edges = 0, late = 0, maxLate = 0, dropped = 0, broadcastDropped = 0, registered = false;
-let elapsed = 0, count = 0, levels = 7;
+let elapsed = 0, count = 0, levels = 7, srqTransitions = 0, srqTotal = 0;
 function drain() {
     for (;;) {
         const raw = emu.cosim_take_outbound();
@@ -102,6 +118,11 @@ function drain() {
         if (msg.has(3)) {
             const edge = fields(msg.get(3)), pin = edge.get(1) ?? 0, high = edge.get(2) ?? 0;
             if (pin >= atn && pin <= 8) {
+                if (srqMode && pin === 7 && !auditing) {
+                    if (((pins >> 7)&1) === high) throw new Error("Duplicate SRQ level");
+                    event(stamp-origin, "firmware", pin, high);
+                    srqTransitions++; srqTotal++;
+                }
                 pins = high ? pins | (1<<pin) : pins & ~(1<<pin);
                 if (pin <= data) { event(stamp-origin, "firmware", pin, high); edges++; }
             }
@@ -123,6 +144,26 @@ send(m(4,[...i(1,1),...m(2,Buffer.from(peer)),...m(3,m(1,[...i(1,mask),...i(2,ma
 emu.cosim_service(); drain();
 if (!registered || waitingStamp === undefined) throw new Error("No co-simulation time claim registration");
 origin = waitingStamp;
+if (relay) {
+    // Boot may stop on an asynchronous Wi-Fi scheduling boundary. Settle the
+    // clock claim while the X16 is not connected, then establish the epoch
+    // from the confirmed suspended firmware clock.
+    auditing = true;
+    const before = waitingStamp;
+    waitingStamp = undefined;
+    send(m(40, i(1, 1000000)));
+    emu.cosim_service();
+    const uart = emu.run_until(freq*1000+256);
+    if (uart) process.stderr.write(uart);
+    emu.cosim_service(); drain();
+    if (waitingStamp === undefined || Math.abs(waitingStamp-before-1000000) > 2000)
+        throw new Error("Unable to settle network firmware time claim");
+    console.error(`Network time claim settled: ${waitingStamp-before} ns`);
+    origin = waitingStamp; edges = 0;
+    auditing = false;
+}
+if (srqMode && (!addonPath || !((pins>>7)&1)))
+    throw new Error("SRQ experiment requires in-process TimeClaim and a released initial SRQ");
 const startCycles = emu.cycles();
 console.error(`WASM-READY frequency=${freq} MHz origin=${origin} boot=${((performance.now()-started)/1000).toFixed(2)}s`);
 const start = performance.now();
@@ -166,20 +207,37 @@ function exchange(ns, next) {
     }
     if (next !== levels) { emu.cosim_service(); drain(); }
     levels = next;
-    const inputs = ((pins>>clk)&1)*2+((pins>>data)&1);
-    fs.writeSync(1, String(inputs)+"\n");
+    if (srqTransitions > 16383) throw new Error("SRQ edge backlog overflow");
+    const inputs = ((pins>>clk)&1)*2+((pins>>data)&1)+4*srqTransitions;
+    srqTransitions = 0;
     ++count;
     if (count % 10000 === 0) {
         flushTrace();
         console.error(`${count} exchanges; ${(elapsed/1e9).toFixed(6)}s virtual; ${edges} edges; ${((performance.now()-start)/1000).toFixed(1)}s wall; late=${late} max_late=${maxLate} dropped=${dropped} broadcasts_dropped=${broadcastDropped}`);
     }
+    return inputs;
 }
 // Inherited anonymous pipes are blocking, no sockets/overlapped requests.
 const buffer = Buffer.alloc(4096);
 let pending = "";
 let cleanEnd = false;
 try {
-    for (;;) {
+    if (addonPath) {
+        if (!romPath || !mhz || !scriptPath || !marker) throw new Error("Missing in-process X16 arguments");
+        const addon = createRequire(import.meta.url)(addonPath);
+        const fixture = marker === "PTERM-WELCOME" ? fs.readFileSync(process.env.X16_RESEARCH_PTERM_PRG) : Buffer.alloc(0);
+        if (fixture.length && createHash('sha256').update(fixture).digest('hex') !==
+            "326d9d062e795a6a03f462cc6dbcd82bc0e9713acd8fa71c57c1f3cc1893816c")
+            throw new Error("Diagnostic PTERM fixture hash differs");
+        addon.start(["x16emu", "-rom", romPath, "-mhz", mhz, "-nohostfs",
+                     "-research-firmware-iec", ...(srqMode ? ["-iec-srq"] : []), "-warp", "-echo", "raw",
+                     "-sound", "none", "-bas", scriptPath], exchange, marker, marker === "PTERM-WELCOME", fixture);
+        // Yield at bounded instruction-cycle intervals so the optional
+        // local relay can service asynchronous network I/O between slices.
+        while (addon.slice(16384)) await new Promise(resolve => setImmediate(resolve));
+        if (addon.close() !== 0) throw new Error("X16 close failed");
+        cleanEnd = true;
+    } else for (;;) {
         const n = fs.readSync(0, buffer, 0, buffer.length, null);
         if (!n) { cleanEnd = true; break; }
         pending += buffer.toString("ascii",0,n);
@@ -188,7 +246,7 @@ try {
         while((newline=pending.indexOf("\n"))>=0) {
             const line = pending.slice(0,newline); pending=pending.slice(newline+1);
             if (!/^\d+ \d+$/.test(line)) throw new Error("Malformed X16 request");
-            exchange(...line.split(" ").map(Number));
+            fs.writeSync(1, String(exchange(...line.split(" ").map(Number)))+"\n");
         }
     }
 } catch (err) {
@@ -196,7 +254,7 @@ try {
     cleanEnd = true;
 } finally {
     flushTrace();
-    console.error(`WASM bridge: ${count} exchanges, ${edges} edges, ${(elapsed/1e9).toFixed(6)}s virtual, ${((performance.now()-start)/1000).toFixed(2)}s wall; late=${late} max_late=${maxLate} dropped=${dropped} broadcasts_dropped=${broadcastDropped}; cycles=${emu.cycles()-startCycles}`);
+    console.error(`WASM bridge: ${count} exchanges, ${edges} edges, SRQ=${srqTotal}, ${(elapsed/1e9).toFixed(6)}s virtual, ${((performance.now()-start)/1000).toFixed(2)}s wall; late=${late} max_late=${maxLate} dropped=${dropped} broadcasts_dropped=${broadcastDropped}; cycles=${emu.cycles()-startCycles}`);
     // ClockSync counters are periodic. Process one more isolated heartbeat
     // after the guest has disconnected to audit the last sub-ms interval.
     // Do not include this final heartbeat in guest-transfer measurements.
@@ -209,4 +267,11 @@ try {
         } catch (err) { console.error(err); process.exitCode=1; }
     } else process.exitCode=1;
     fs.closeSync(trace);
+    if (relay) {
+        // The relay owns recurring reconnect timers. This is a single-use
+        // supervised process, not a browser tab. Tear down before exit.
+        emu.net_set_relay("");
+        emu.free();
+    }
 }
+if (relay) process.exit(process.exitCode ?? 0);
