@@ -91,9 +91,17 @@ def main():
         if a.ml_directory:
             expected=[b"FM",b"DHUNTER",b"PETINVADERS",b"PETAXIAN",b"TRAINYARD",b"TEHTRIZ",
                       b"CRAZYPONG",b"X16CLOCK",b"STARFIELD"]
-            names=[r.split(b'"')[1].strip() for r in records[1:] if r.count(b'"')>=2]
-            if names!=expected or b"BLOCKS FREE." not in data.upper():
-                raise AssertionError(f"Unexpected ML names/footer: {names}")
+            # Meatloaf includes NFO metadata rows before the disk files.
+            # Validate both record types, rather than interpreting every quoted row as a PRG.
+            metadata=[b"[HTTP]",b"X16FILES.COM",b"[PATH]",b"/ML/",b"[IMAGE]",
+                      b"X16DEMO.D64",b"----------------"]
+            names=[r.split(b'"')[1].strip() for r in records[1:] if r.count(b'"')>=2
+                   and r.rstrip().endswith(b" PRG")]
+            info=[r.split(b'"')[1].strip() for r in records[1:] if r.count(b'"')>=2
+                  and r.rstrip().endswith(b" NFO")]
+            if (names!=expected or info!=metadata or len(records)!=18
+                or records[-1].strip()!=b"BLOCKS FREE."):
+                raise AssertionError(f"Unexpected ML names/metadata/footer: {names}, {info}")
             print(f"Actual fast guest ML:X16DEMO64 at {a.mhz} MHz: {length} bytes, 9 expected PRG records")
         else:
             if b"WEDGE" not in data.upper() or b"MBYTES FREE." not in data.upper():
