@@ -78,9 +78,11 @@ if(config["--initial"]) {
     const startup=config["--startup"]||"mount";
     if(!["mount","list"].includes(startup)) throw new Error("Unsupported startup action");
     const script=path.join(root,"startup.bas");
-    // Do not silently list the old directory if the mount fails.
-    fs.writeFileSync(script,'OPEN15,8,15,"CD:'+target+'":INPUT#15,E,M$,T,S:CLOSE15:PRINT E;M$;T;S\n'+
-        (startup==="list"?'IF E=0 THEN LOAD"$",8\nIF E=0 THEN LIST\n':""));
+    // INPUT# is illegal in direct BASIC. Run two numbered lines and
+    // keep the resulting DOS error variable for the conditional LOAD.
+    // Do not silently list the old directory when remote mounting fails.
+    fs.writeFileSync(script,'10 OPEN15,8,15,"CD:'+target+'"\n20 INPUT#15,E,M$,T,S:CLOSE15:PRINT E;M$;T;S\nRUN\n'+
+        (startup==="list"?'IF E=0 THEN LOAD"$",8\nIF E=0 THEN LIST\n':"NEW\n"));
     args.push("-bas",script);
 }
 delete process.env.X16_RESEARCH_RELAY_URL;
