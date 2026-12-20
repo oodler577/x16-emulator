@@ -78,7 +78,9 @@ if(config["--initial"]) {
     const startup=config["--startup"]||"mount";
     if(!["mount","list"].includes(startup)) throw new Error("Unsupported startup action");
     const script=path.join(root,"startup.bas");
-    fs.writeFileSync(script,'OPEN15,8,15,"CD:'+target+'":CLOSE15\n'+(startup==="list"?'LOAD"$",8\nLIST\n':""));
+    // Do not silently list the old directory if the mount fails.
+    fs.writeFileSync(script,'OPEN15,8,15,"CD:'+target+'":INPUT#15,E,M$,T,S:CLOSE15:PRINT E;M$;T;S\n'+
+        (startup==="list"?'IF E=0 THEN LOAD"$",8\nIF E=0 THEN LIST\n':""));
     args.push("-bas",script);
 }
 delete process.env.X16_RESEARCH_RELAY_URL;

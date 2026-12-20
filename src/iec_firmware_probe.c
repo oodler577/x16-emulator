@@ -14,7 +14,9 @@
 #include "iec_firmware_probe.h"
 #include "serial.h"
 
+#ifndef _WIN32
 static FILE *request, *response;
+#endif
 static bool active;
 #ifdef FIRMWARE_IEC_RESEARCH_NODE
 static bool srq_released = true;
@@ -89,16 +91,22 @@ static void exchange(unsigned levels) {
         }
     } else
 #endif
+#ifdef _WIN32
+    { fail(); return; } // Windows only supports the direct Node callback.
+#else
     if (fprintf(request, "%" PRIu64 " %u\n", elapsed_ns, levels) < 0 ||
         fflush(request) || fscanf(response, "%u", &inputs) != 1 ||
         inputs > 3) fail();
+#endif
     elapsed_ns = 0;
     last_lines = levels;
     iec_bus_lines(IEC_BUS_FIRMWARE_PROBE, (inputs & 2) != 0, (inputs & 1) != 0);
 }
 
 void iec_firmware_probe_step(unsigned clocks, unsigned host_mhz) {
-#ifdef FIRMWARE_IEC_RESEARCH_NODE
+#ifdef _WIN32
+    if (!callback) return;
+#elif defined(FIRMWARE_IEC_RESEARCH_NODE)
     if (!request && !callback) return;
 #else
     if (!request) return;
