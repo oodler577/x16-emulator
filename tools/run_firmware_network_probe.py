@@ -104,7 +104,7 @@ def main():
                 flags = ("wasm-module", "node-addon", "image", "x16emu", "rom")
             for flag in flags:
                 command.extend(("--" + flag, str(getattr(a, flag.replace("-", "_")).resolve())))
-            child = subprocess.Popen(command + args, env=env, start_new_session=True)
+            child = subprocess.Popen(command + args, env=env, start_new_session=os.name!="nt")
             if child.wait(a.timeout + 15) != 0:
                 raise RuntimeError("Original firmware probe failed; inspect probe logs")
             if listener and "TCP FIXTURE SENT" not in fixture_events:
@@ -114,12 +114,19 @@ def main():
             # The supervised probe owns a Node child; stop its private process
             # group too on wrapper cancellation, rather than orphaning it.
             try:
-                os.killpg(child.pid, signal.SIGTERM)
+                if os.name=="nt":
+                    subprocess.run(["taskkill","/PID",str(child.pid),"/T","/F"],check=False,capture_output=True)
+                    child.wait(5)
+                else:
+                    os.killpg(child.pid, signal.SIGTERM)
                 child.wait(5)
             except ProcessLookupError:
                 pass
             except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
+                if os.name=="nt":
+                    child.kill()
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
                 child.wait(5)
         stop(relay)
         if listener:
