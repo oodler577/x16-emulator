@@ -100,6 +100,7 @@ function event(time, endpoint, pin, high) {
 function flushTrace() { if (traceBuffer.length) fs.writeSync(trace, traceBuffer); traceBuffer = ""; }
 let origin, waitingStamp, pins = 0, edges = 0, late = 0, maxLate = 0, dropped = 0, broadcastDropped = 0, registered = false;
 let elapsed = 0, count = 0, levels = burstMode ? 15 : 7, srqTransitions = 0, srqTotal = 0, srqPacked = 0;
+let burstFirstStamp, burstLastStamp, burstFirstWall, burstLastWall;
 function drain() {
     for (;;) {
         const raw = emu.cosim_take_outbound();
@@ -143,6 +144,13 @@ function drain() {
                     if (((pins >> 7)&1) === high) throw new Error("Duplicate SRQ level");
                     event(stamp-origin, "firmware", pin, high);
                     if (burstMode) {
+                        // Only the actual firmware SRQ span, not BASIC
+                        // startup nor the host's capability preamble.
+                        burstLastStamp = stamp;
+                        burstLastWall = performance.now();
+                        if (burstFirstStamp === undefined) {
+                            burstFirstStamp = stamp; burstFirstWall = burstLastWall;
+                        }
                         if (srqTransitions >= 12) throw new Error("Burst edge backlog overflow");
                         srqPacked |= (high | (((pins>>data)&1)<<1)) << (2*srqTransitions);
                     }
@@ -289,6 +297,8 @@ try {
 } finally {
     flushTrace();
     console.error(`WASM bridge: ${count} exchanges, ${edges} edges, SRQ=${srqTotal}, ${(elapsed/1e9).toFixed(6)}s virtual, ${((performance.now()-start)/1000).toFixed(2)}s wall; late=${late} max_late=${maxLate} dropped=${dropped} broadcasts_dropped=${broadcastDropped}; cycles=${emu.cycles()-startCycles}`);
+    if (burstMode && burstFirstStamp !== undefined)
+        console.error(`Firmware SRQ span: ${srqTotal} edges, ${((burstLastStamp-burstFirstStamp)/1e6).toFixed(3)}ms virtual, ${(burstLastWall-burstFirstWall).toFixed(3)}ms wall`);
     if (profiling) console.error("Grant profile (every 1024th grant; ms wall): "+JSON.stringify({grantCount,sampleCount,sampledNs,...sampleTimes}));
     // ClockSync counters are periodic. Process one more isolated heartbeat
     // after the guest has disconnected to audit the last sub-ms interval.
