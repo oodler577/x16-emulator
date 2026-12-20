@@ -91,6 +91,10 @@ next_byte:
     ora #$0c           ; mode 3, external-clock input
     sta ACR
     stz SR             ; arm eight incoming bits
+    ; File/dir producer may need milliseconds to prepare another record.
+    ; Bound readiness at ~512 ms independently of the host clock.
+    ldx #8*MHZ
+ready_timer:
     lda #$ff
     sta T2H
 wait_ready:
@@ -99,6 +103,8 @@ wait_ready:
     lda IFR
     and #$20
     beq wait_ready
+    dex
+    bne ready_timer
     lda #2
     bra fail
 ready:
