@@ -170,6 +170,13 @@ class FastMaster(IECMaster):
         self.set(ATN, 1)
         self.set(CLK, 1)
         self.delay(300)
+        # Explicitly terminate the close LISTEN before trying the next
+        # capability preamble; a preamble must begin on an idle bus.
+        self.attention()
+        self.send_byte(0x3f)
+        self.set(ATN, 1)
+        self.set(CLK, 1)
+        self.delay(300)
         return bytes(data)
 
 
