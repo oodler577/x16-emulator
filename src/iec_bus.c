@@ -13,6 +13,12 @@
 
 bool iec_enabled, iec_srq_enabled;
 static bool srq_high = true;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+bool iec_burst_enabled;
+static bool host_srq = true, host_data = true;
+bool iec_bus_host_srq(void) { return host_srq; }
+bool iec_bus_host_data(void) { return host_data; }
+#endif
 static struct {
     bool registered, clk, data, srq;
 } endpoints[IEC_BUS_COUNT];
@@ -32,6 +38,12 @@ static void resolve(void)
     }
     // serial_port represents the VIA's host side and the aggregate bus.
     // The legacy "-serial" responder is mutually exclusive with this bus.
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (iec_burst_enabled) {
+        data &= host_data;
+        srq &= host_srq;
+    }
+#endif
     serial_port.out.clk = clk;
     serial_port.out.data = data;
     srq = !iec_srq_enabled || srq;
@@ -42,6 +54,26 @@ static void resolve(void)
         via1_set_cb1(srq);
     }
 }
+
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+void iec_bus_host_serial(bool srq_released, bool data_released)
+{
+    if (host_srq == srq_released && host_data == data_released) return;
+    host_srq = srq_released;
+    host_data = data_released;
+    resolve();
+}
+
+void iec_bus_srq_sample(iec_endpoint endpoint, bool released, bool data_released)
+{
+    if (!iec_bus_present(endpoint)) return;
+    // Apply DATA *at this edge*, then restore the final GPIO levels in
+    // the bridge caller after replaying all ordered edges.
+    endpoints[endpoint].data = data_released;
+    endpoints[endpoint].srq = released;
+    resolve();
+}
+#endif
 
 bool iec_bus_register(iec_endpoint endpoint)
 {
@@ -110,6 +142,9 @@ void iec_reset(void)
     cycle_credit = 0;
     for (unsigned i = 0; i < IEC_BUS_COUNT; i++)
         endpoints[i].clk = endpoints[i].data = endpoints[i].srq = true;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    host_srq = host_data = true;
+#endif
     serial_port.in.atn = 0;
     serial_port.in.clk = serial_port.in.data = 1;
     resolve();

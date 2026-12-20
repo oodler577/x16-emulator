@@ -41,7 +41,7 @@ static bool direct_exchange(uint64_t ns, unsigned outputs, unsigned *inputs) {
         napi_create_double(runtime, (double)ns, &args[0]) == napi_ok &&
         napi_create_uint32(runtime, outputs, &args[1]) == napi_ok &&
         napi_call_function(runtime, global, callback, 2, args, &result) == napi_ok &&
-        napi_get_value_uint32(runtime, result, &value) == napi_ok && value <= 65535;
+        napi_get_value_uint32(runtime, result, &value) == napi_ok;
     if (ok) *inputs = value;
     else show_exception();
     napi_close_handle_scope(runtime, scope);

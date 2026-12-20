@@ -18,6 +18,13 @@ typedef enum {
 extern bool iec_enabled;
 extern bool iec_srq_enabled;
 bool iec_bus_read_srq(void);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+extern bool iec_burst_enabled;
+bool iec_bus_host_srq(void);
+bool iec_bus_host_data(void);
+void iec_bus_host_serial(bool srq_released, bool data_released);
+void iec_bus_srq_sample(iec_endpoint endpoint, bool released, bool data_released);
+#endif
 void iec_bus_srq(iec_endpoint endpoint, bool released);
 bool iec_bus_register(iec_endpoint endpoint);
 bool iec_bus_present(iec_endpoint endpoint);

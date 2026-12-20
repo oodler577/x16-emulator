@@ -21,4 +21,8 @@ void via2_write(uint8_t reg, uint8_t value);
 void via2_step(unsigned clocks);
 bool via2_irq();
 
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+bool via1_burst_clocking(void);
+#endif
+
 #endif

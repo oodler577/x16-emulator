@@ -30,6 +30,21 @@ typedef struct {
 } via_t;
 
 static via_t via[2];
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+#include "iec_burst_shift.h"
+static iec_burst_shift burst;
+static unsigned burst_mode(void) { return (via[0].registers[11] >> 2) & 7; }
+bool via1_burst_clocking(void) { return iec_burst_enabled && burst.active && burst.output; }
+static void burst_reconfigure(bool sr_write)
+{
+    unsigned mode = burst_mode();
+    if (mode == 3) burst_arm_input(&burst);
+    else if (mode == 5 && sr_write)
+        burst_arm_output(&burst, via[0].registers[10], via[0].registers[8]);
+    else burst_stop(&burst);
+    iec_bus_host_serial(burst.clock, burst.data);
+}
+#endif
 
 // only internal logic is handled here, see via1/2 calls for external
 // operations specific to each unit
@@ -243,7 +258,10 @@ via_step(via_t *via, unsigned clocks)
 void
 via1_init()
 {
-	via_init(&via[0]);
+    via_init(&via[0]);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    burst_stop(&burst);
+#endif
 	i2c_port.clk_in = 1;
 	serial_port.in.atn = 0;
 	serial_port.in.clk = 0;
@@ -264,6 +282,18 @@ via1_set_cb1(bool high)
     via_t *v = &via[0];
     if (high == v->cb1_high) return;
     v->cb1_high = high;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (iec_burst_enabled && burst_mode() == 3) {
+        bool was_complete = burst.complete;
+        burst_sample(&burst, high, serial_port_read_data());
+        if (!was_complete && burst.complete) {
+            v->registers[10] = burst.byte;
+            v->registers[13] |= 0x04;
+        }
+        return;
+    }
+    if (iec_burst_enabled && burst_mode() == 5) return;
+#endif
     // PCR bit 4 selects CB1 positive (1) or negative (0) edge.
     if (high == ((v->registers[12] & 0x10) != 0)) {
         v->registers[13] |= 0x10;
@@ -274,6 +304,16 @@ via1_set_cb1(bool high)
 uint8_t
 via1_read(uint8_t reg, bool debug)
 {
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (iec_burst_enabled && !debug && (reg == 10 || reg == 13)) {
+        iec_firmware_probe_before_read();
+        if (reg == 10) {
+            uint8_t value = via_read(&via[0], reg, false);
+            if (burst_mode() == 3) burst_reconfigure(false);
+            return value;
+        }
+    }
+#endif
 	// DDR=0 (input)  -> take input bit
 	// DDR=1 (output) -> take output bit
 	// For now, just assume that I2C peripherals always drive all lines and VIA
@@ -317,7 +357,22 @@ via1_read(uint8_t reg, bool debug)
 void
 via1_write(uint8_t reg, uint8_t value)
 {
-	via_write(&via[0], reg, value);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (iec_burst_enabled && (reg == 10 || reg == 11)) {
+        iec_firmware_probe_before_read();
+        unsigned old_mode = burst_mode();
+        via_write(&via[0], reg, value);
+        if (reg == 10 || old_mode != burst_mode())
+            burst_reconfigure(reg == 10);
+        return;
+    }
+    if (iec_burst_enabled && reg == 8) {
+        // Timer 2 low latch supplies the mode 5 shift clock.
+        via[0].registers[8] = value;
+        return;
+    }
+#endif
+    via_write(&via[0], reg, value);
 	if (reg == 0 || reg == 2) {
 		// PB
 		const uint8_t pb = iec_enabled
@@ -341,7 +396,17 @@ via1_write(uint8_t reg, uint8_t value)
 void
 via1_step(unsigned clocks)
 {
-	via_step(&via[0], clocks);
+    via_step(&via[0], clocks);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (via1_burst_clocking()) {
+        // main.c steps VIA and IEC together one cycle at a time.
+        bool was_complete = burst.complete;
+        if (burst_tick(&burst)) {
+            iec_bus_host_serial(burst.clock, burst.data);
+            if (!was_complete && burst.complete) via[0].registers[13] |= 0x04;
+        }
+    }
+#endif
 }
 
 bool

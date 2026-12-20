@@ -19,7 +19,8 @@ emu.set_boot_from_rom(true);
 emu.load_firmware(fs.readFileSync(flashPath));
 
 const relay = process.env.X16_RESEARCH_RELAY_URL;
-const srqMode = process.env.X16_RESEARCH_SRQ === "1";
+const burstMode = process.env.X16_RESEARCH_BURST === "1";
+const srqMode = process.env.X16_RESEARCH_SRQ === "1" || burstMode;
 if (relay) {
     if (!addonPath || !/^ws:\/\/127\.0\.0\.1:[1-9][0-9]*\/\?token=[a-zA-Z0-9_-]{16,128}$/.test(relay))
         throw new Error("Network experiment requires a local token-protected relay and Node addon");
@@ -98,7 +99,7 @@ function event(time, endpoint, pin, high) {
 }
 function flushTrace() { if (traceBuffer.length) fs.writeSync(trace, traceBuffer); traceBuffer = ""; }
 let origin, waitingStamp, pins = 0, edges = 0, late = 0, maxLate = 0, dropped = 0, broadcastDropped = 0, registered = false;
-let elapsed = 0, count = 0, levels = 7, srqTransitions = 0, srqTotal = 0;
+let elapsed = 0, count = 0, levels = burstMode ? 15 : 7, srqTransitions = 0, srqTotal = 0, srqPacked = 0;
 function drain() {
     for (;;) {
         const raw = emu.cosim_take_outbound();
@@ -106,6 +107,26 @@ function drain() {
         if (raw.length < 2) throw new Error("Short frame");
         const prefix = raw[0]+256*raw[1];
         if (prefix > raw.length-2) throw new Error("Bad topic");
+        // Most frames contain only the absolute timestamp and the empty
+        // TimeWaiting message. Recognize that exact protobuf shape without
+        // allocating a Map for every grant; all other frames use the full
+        // parser and retain the ClockSync/GPIO/reset checks.
+        let pos = 2+prefix;
+        if (raw[pos] === 8) {
+            let stamp = 0, factor = 1, b;
+            do {
+                b = raw[++pos];
+                stamp += (b & 127)*factor;
+                factor *= 128;
+            } while (b >= 128 && pos < raw.length && factor <= 2**56);
+            ++pos;
+            if (b !== undefined && b < 128 && Number.isSafeInteger(stamp) &&
+                pos+3 === raw.length && raw[pos] === 0xca &&
+                raw[pos+1] === 0x02 && raw[pos+2] === 0) {
+                waitingStamp = stamp;
+                continue;
+            }
+        }
         const msg = fields(raw.subarray(2+prefix)), stamp = msg.get(1) ?? 0;
         if (msg.has(5)) {
             const ack = fields(msg.get(5));
@@ -121,6 +142,10 @@ function drain() {
                 if (srqMode && pin === 7 && !auditing) {
                     if (((pins >> 7)&1) === high) throw new Error("Duplicate SRQ level");
                     event(stamp-origin, "firmware", pin, high);
+                    if (burstMode) {
+                        if (srqTransitions >= 12) throw new Error("Burst edge backlog overflow");
+                        srqPacked |= (high | (((pins>>data)&1)<<1)) << (2*srqTransitions);
+                    }
                     srqTransitions++; srqTotal++;
                 }
                 pins = high ? pins | (1<<pin) : pins & ~(1<<pin);
@@ -180,7 +205,6 @@ function grant(ns) {
 function advance(ns) {
     const cycles = ns*freq/1000;
     if (!Number.isSafeInteger(cycles)) throw new Error("Fractional ESP clock request");
-    const before = emu.cycles();
     waitingStamp = undefined;
     grant(ns);
     emu.cosim_service();
@@ -192,13 +216,13 @@ function advance(ns) {
     elapsed += ns;
     emu.cosim_service(); drain();
     if (waitingStamp === undefined || Math.abs(waitingStamp-origin-elapsed)>125)
-        throw new Error(`Unexpected time grant end ${waitingStamp}, expected ${origin+elapsed}, cycles=${emu.cycles()-before}`);
+        throw new Error(`Unexpected time grant end ${waitingStamp}, expected ${origin+elapsed}`);
 }
 function exchange(ns, next) {
-    if (!Number.isSafeInteger(ns) || ns < 0 || ns > 1e10 || !Number.isInteger(next) || next < 0 || next > 7)
+    if (!Number.isSafeInteger(ns) || ns < 0 || ns > 1e10 || !Number.isInteger(next) || next < 0 || next > (burstMode ? 15 : 7))
         throw new Error("Bad X16 bridge request");
     while(ns) { const step=Math.min(ns,1000000); advance(step); ns-=step; }
-    for (const [bit,pin] of [[4,atn],[2,clk],[1,data]]) {
+    for (const [bit,pin] of (burstMode ? [[4,atn],[2,clk],[1,data],[8,7]] : [[4,atn],[2,clk],[1,data]])) {
         if ((next^levels)&bit) {
             const high = (next&bit) ? 1 : 0;
             event(elapsed,"host",pin,high);
@@ -208,8 +232,8 @@ function exchange(ns, next) {
     if (next !== levels) { emu.cosim_service(); drain(); }
     levels = next;
     if (srqTransitions > 16383) throw new Error("SRQ edge backlog overflow");
-    const inputs = ((pins>>clk)&1)*2+((pins>>data)&1)+4*srqTransitions;
-    srqTransitions = 0;
+    const inputs = ((pins>>clk)&1)*2+((pins>>data)&1)+4*srqTransitions+(burstMode ? 64*srqPacked : 0);
+    srqTransitions = 0; srqPacked = 0;
     ++count;
     if (count % 10000 === 0) {
         flushTrace();
@@ -230,7 +254,7 @@ try {
             "326d9d062e795a6a03f462cc6dbcd82bc0e9713acd8fa71c57c1f3cc1893816c")
             throw new Error("Diagnostic PTERM fixture hash differs");
         addon.start(["x16emu", "-rom", romPath, "-mhz", mhz, "-nohostfs",
-                     "-research-firmware-iec", ...(srqMode ? ["-iec-srq"] : []), "-warp", "-echo", "raw",
+                     "-research-firmware-iec", ...(srqMode ? ["-iec-srq"] : []), ...(burstMode ? ["-research-iec-burst"] : []), "-warp", "-echo", "raw",
                      "-sound", "none", "-bas", scriptPath], exchange, marker, marker === "PTERM-WELCOME", fixture);
         // Yield at bounded instruction-cycle intervals so the optional
         // local relay can service asynchronous network I/O between slices.

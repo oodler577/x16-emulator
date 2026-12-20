@@ -1110,6 +1110,10 @@ main(int argc, char **argv)
 			argv++;
 			set_system_time = true;
 #ifdef FIRMWARE_IEC_RESEARCH
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        } else if (!strcmp(argv[0], "-research-iec-burst")) {
+            iec_burst_enabled = true; argc--; argv++;
+#endif
         } else if (!strcmp(argv[0], "-research-firmware-iec")) {
             firmware_probe = true;
             argc--; argv++;
@@ -1336,7 +1340,7 @@ main(int argc, char **argv)
     }
 #ifdef FIRMWARE_IEC_RESEARCH
 #ifdef FIRMWARE_IEC_RESEARCH_NODE
-    if (!firmware_probe) {
+    if (!firmware_probe || (iec_burst_enabled && !iec_srq_enabled)) {
         fputs("The Node research addon requires -research-firmware-iec.\n", stderr);
         return 1;
     }
@@ -1980,12 +1984,24 @@ emulator_loop(void *param)
         research_slice_budget = clocks >= research_slice_budget ? 0 : research_slice_budget - clocks;
 #endif
 		bool new_frame = false;
-		via1_step(clocks);
-		vera_spi_step(MHZ, clocks);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        bool burst_cycles = via1_burst_clocking();
+        if (burst_cycles) {
+            for (uint32_t c = 0; c < clocks; ++c) {
+                via1_step(1);
+                iec_step(1, MHZ);
+            }
+        } else
+#endif
+        via1_step(clocks);
+        vera_spi_step(MHZ, clocks);
 		if (has_serial) {
 			serial_step(clocks);
 		} else if (iec_enabled) {
-			iec_step(clocks, MHZ);
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+            if (!burst_cycles)
+#endif
+            iec_step(clocks, MHZ);
 		}
 		if (has_via2) {
 			via2_step(clocks);

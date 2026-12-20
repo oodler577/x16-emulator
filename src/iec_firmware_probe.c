@@ -60,12 +60,21 @@ static void exchange(unsigned levels) {
     unsigned inputs;
 #ifdef FIRMWARE_IEC_RESEARCH_NODE
     if (callback) {
-        if (!callback(elapsed_ns, levels, &inputs) || inputs > 65535 ||
+        if (!callback(elapsed_ns, levels, &inputs) || (!iec_burst_enabled && inputs > 65535) ||
             (!iec_srq_enabled && inputs > 3)) fail();
         // Counted alternating SRQ edges are for CB1 notification only. The
         // VIA latches each edge, including a complete pulse in one grant;
         // this is not a CBM burst shifter or sub-instruction DATA latch.
-        for (unsigned n = inputs >> 2; n; --n) {
+        if (iec_burst_enabled) {
+            unsigned n = (inputs >> 2) & 15u, packed = inputs >> 6;
+            if (n > 12 || (packed >> (2*n))) fail();
+            for (unsigned j=0; j<n; ++j, packed >>= 2) {
+                bool edge = (packed & 1) != 0;
+                if (edge == srq_released) fail();
+                srq_released = edge;
+                iec_bus_srq_sample(IEC_BUS_FIRMWARE_PROBE, edge, (packed & 2) != 0);
+            }
+        } else for (unsigned n = inputs >> 2; n; --n) {
             srq_released = !srq_released;
             iec_bus_srq(IEC_BUS_FIRMWARE_PROBE, srq_released);
         }
@@ -87,8 +96,18 @@ void iec_firmware_probe_step(unsigned clocks, unsigned host_mhz) {
 #endif
     unsigned levels = (!serial_port.in.atn << 2) |
                       (serial_port.in.clk << 1) | serial_port.in.data;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (iec_burst_enabled) {
+        levels = (levels & ~1u) | (serial_port.in.data && iec_bus_host_data());
+        if (iec_bus_host_srq()) levels |= 8;
+    }
+#endif
     if (!active) {
-        if (levels & 4) return; // explicit diagnostic starts with first attention
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        if ((levels & 4) && (!iec_burst_enabled || (levels & 8))) return;
+#else
+        if (levels & 4) return;
+#endif
         active = true;
         exchange(levels);
         return;
@@ -112,6 +131,9 @@ void iec_firmware_probe_reset(void) {
         exit(1);
     }
     last_lines = 7;
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (iec_burst_enabled) last_lines |= 8;
+#endif
     elapsed_ns = 0;
 #ifdef FIRMWARE_IEC_RESEARCH_NODE
     srq_released = true;
