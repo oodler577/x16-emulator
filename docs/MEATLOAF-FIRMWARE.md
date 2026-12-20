@@ -203,3 +203,150 @@ improve the reference lockstep throughput without skipping guest-visible
 edges, implement continuous-time/reset and SRQ/fast-serial semantics, then
 test original firmware network/ML/PRG operations and build a Windows
 runtime. Native remains the normal launcher option until those pass.
+
+## Dec 19 performance continuation: direct WASM time-claim runtime
+
+**Current research result:** the actual S3 Pro firmware successfully
+supplies the full root directory and WEDGE PRG to stock R49 at 8 MHz.
+The 2 MHz failure is also understood and reproducibly resolved with
+an explicit, private **IEC-timing-only R49 copy**. Do not silently
+patch a user's installed ROM, substitute native Meatloaf, or enable
+the experimental backend in the launcher.
+
+The native esp-emu executable's co-simulation TCP TimeGrant/TimeWaiting
+round trip per VIA read is costly. The published esp-emu 1.6.0 WASM
+module exposes the same co-simulation protocol directly to JavaScript.
+`tools/wasm_firmware_bridge.mjs` hosts that binary in Node.js with
+the original firmware image and no relay/network enabled. It receives the
+X16's existing supervised pipe requests directly, registers GPIO and
+TimeClaim, advances to each exact grant boundary, drains timestamped
+firmware events and drives host transitions at the returned TimeWaiting
+timestamp. The bound is verified within 125 ns (timer quantization).
+It never bulk-skips polled VIA reads or fabricates firmware status or
+file data. The Linux TCP probe remains the slower reference. Both
+use the same X16 research-only C endpoint.
+
+Reference assets (download/extract externally, not bundled):
+- [esp-emu v1.6.0 release](https://github.com/espressif/esp-emulator/releases/tag/v1.6.0),
+  `esp-emu-1.6.0-wasm.tar.gz` SHA-256
+  `781d255ed43d25341c14ee420b4c8ee2d0d80e7c4a7a2287e4abdbd0567e568b`.
+- `www/pkg/esp_emu.js` SHA-256
+  `dc5a37b2d5f5027619569488dc2e38ffd68e0f20a80fd2ffce4c3cec1f1f6f2f`.
+- `www/pkg/esp_emu_bg.wasm` SHA-256
+  `a254c096b60098d23ca346f16eb87f1896b5b33eb557957eb4c6d0187e47d4d5`.
+- Node.js 22.23.4 on the DC VM; the pinned original Meatloaf S3 Pro ZIP
+  and R49 ROM remain external assets. No images or ROMs committed.
+
+Run the same harness with `--wasm-module` in place of `--esp-emu`.
+Each run uses a new output directory and disposable flash. The bounded
+headless mode remains Linux-only.
+
+```sh
+python3 tools/run_x16_firmware_probe.py \
+  --wasm-module /path/to/www/pkg/esp_emu.js \
+  --image /path/to/meatloaf.zip \
+  --x16emu build-firmware-research/x16emu --rom /path/to/r49-rom.bin \
+  --mhz 8 --directory --timeout 420 --output /tmp/root-8
+```
+
+Replace `--directory` with `--prg-reference /path/to/WEDGE.prg` and
+use a new output directory to prove the actual KERNAL LOAD. Use the
+original WEDGE from `data/BUILD_IEC.16m/wedge` at the pinned Meatloaf
+source commit above. The probe calls KERNAL SETNAM/SETLFS/LOAD with
+secondary address zero and destination $7000, checks carry and end
+address, and reads back **all 295 payload bytes** through BASIC PEEK.
+Its reference PRG includes the two-byte load address; the standalone
+IEC probe independently verified the entire 297-byte file. The C64
+program is never executed on the X16. Payload SHA-256:
+`2d6c5550903583bd32e4afdaca3fe5008d542cfc8c5d3e39b710801d8ffea193`.
+
+### Measurements on the DC VM
+
+The first complete runs, including status then the requested file
+operation, gave these guest-bridge durations (firmware boot excluded).
+These are observed wall durations under VM load, not controlled
+microbenchmarks or a real-time performance promise.
+
+| Runtime / guest | Operation | Exchanges | Firmware edges | Virtual seconds | Wall seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Native esp-emu TCP / stock 8 MHz | Full directory | 1,398,427 | 16,138 | 1.990288 | 568.30 |
+| Direct WASM / stock 8 MHz | Full directory | 1,399,639 | 16,138 | 1.992328 | 143.04 |
+| Direct WASM / stock 8 MHz | WEDGE KERNAL LOAD | 529,730 | 7,482 | 1.052309 | 45.29 |
+| Direct WASM / retimed 2 MHz | Full directory | 343,403 | 16,138 | 2.454772 | 49.86 |
+| Direct WASM / retimed 2 MHz | WEDGE KERNAL LOAD | 130,956 | 7,482 | 2.090854 | 26.56 |
+
+Full root LOAD and LIST returned all 21 records (header, 19 named
+entries, free space), including each expected entry in order and READY.
+The 8 MHz WASM root run was about **4.0x faster** than the TCP reference.
+Using `tools/compare_firmware_traces.py`, all 3,522 host and 16,138
+firmware ordered line transitions matched across all three root runs.
+The 8 MHz and retimed 2 MHz PRG runs also matched all 2,880 host and
+7,482 firmware transitions. This checks the event sequence, not identical
+timestamps. WASM TimeWaiting synchronization checked zero late and
+scheduled-dropped events; subsequent verification also checks dropped
+broadcasts and performs a final heartbeat audit after the guest disconnects.
+
+The final repeat with both drop counters and the heartbeat audit enabled
+passed all four tests. All repeated transition counts and per-endpoint
+sequences matched the reference/other clock, respectively. No late,
+scheduled-dropped or broadcast-dropped events were reported. Guest-bridge
+durations in that repeat were 139.13 s (8 MHz full directory), 43.36 s
+(8 MHz PRG), 44.02 s (retimed 2 MHz full directory), and 21.49 s
+(retimed 2 MHz PRG). The complete repeat, including firmware boot, was
+151.59, 56.90, 55.34, and 35.70 s respectively.
+
+### 2 MHz diagnosis and repair (explicit research mode)
+
+Stock R49 defines `mhz = 8` in `kernal/declare.s` at tag r49
+([source](https://github.com/X16Community/x16-rom/tree/ac5356c54586771c70ed25762ed5982894ce967d)).
+Its standard serial loop in `kernal/cbm/serial.s` uses 8 MHz
+cycle-counted delays and timer constants even if the emulator is set to
+2 MHz. The unrevised 2 MHz trace holds CLK low for around 262–278 us
+between bits. The firmware's `IECBusHandler::receiveIECByteATN`
+detects JiffyDOS if the final bit's CLK rise is delayed over 200 us and
+responds with an 80 us DATA low pulse. The genuine 2 MHz trace shows that
+pulse at precisely that point; the stock X16 interprets it as a framing
+failure and stalls. The direct WASM runtime reproduced the same failure.
+
+The `--retime-r49-iec` switch creates a temporary copy of the exact
+hash-pinned official R49 ROM with **four immediate operands changed**:
+
+| Bank 0 address | Operand | Old | New |
+| --- | --- | --- | --- |
+| $DA48 | serial send frame timer | $20 | $08 |
+| $DADF | receive EOI timer | $08 | $02 |
+| $DB76 | 1 ms timer | $20 | $08 |
+| $DB84 | serial delay loop count | $60 | $18 |
+
+This is not a global CPU speed hack, not a firmware change, and not a
+patched ROM distribution. The X16 still runs at 2 MHz and firmware
+time advances from actual X16 cycles. The copy is exclusive, temporary,
+restricted to the known R49 hash
+`b81654cc8c87ed96e3ffc7c8e7c312c9f3b7b870c7bb34de61e61eac931b819a`
+and exact opcodes. Its SHA-256 is
+`d9ac91f088fef39d5204881cc6bf5b376d59a06e525bc2a8b54af2ea5d5b329c`.
+All other bytes of the ROM remain identical. It is never applied at 8 MHz,
+never applied to a different ROM and never overwrites an existing file.
+Only this diagnostic's IEC timing is calibrated; the rest of R49 was not
+retimed or certified for operation at 2 MHz.
+
+Use the command above with `--mhz 2 --retime-r49-iec`. The full
+directory and KERNAL PRG payload tests then pass against the actual,
+unmodified firmware. Stock R49 at 2 MHz **still stalls**. The launcher
+does not silently generate or select a retimed ROM. A production solution
+would need explicit clock-aware ROM handling or a verified compatible ROM
+and a supported interactive runtime.
+
+### Remaining gates
+
+- The WASM path removes per-read TCP overhead and improves measurable
+  throughput substantially, but is still too slow and synchronous for
+  interactive use. Investigate an in-process or more efficient IPC
+  integration with the same TimeClaim/edge correctness checks.
+- Actual network/ML, persistent flash/SD, continuous time and reset,
+  SRQ/1571 fast serial and the firmware's network/terminal protocol are
+  not yet validated. Windows runtime/installer integration remains open.
+- The production native backend, including native networking and terminal
+  tests, remains unchanged and passed at both 2 and 8 MHz. The launcher
+  code and released preview remain untouched in this round; launcher
+  documentation reflects the new research results.
