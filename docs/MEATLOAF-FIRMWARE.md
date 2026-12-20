@@ -572,3 +572,67 @@ settings clearly. Verify full candidate directory/PRG loads at both clocks,
 then ML: and PTERM with genuine fast serial; test sustained terminal
 bidirectionality and resets. The private 2 MHz R49 calibration is
 diagnostic only; production clock selection requires a supported solution.
+
+### Verified fast reads and fast filename writes
+
+The startup epoch for the locally built candidate needed the same explicit
+pre-guest TimeClaim settlement already required for the Wi-Fi experiment.
+An un-settled 8 MHz run was rejected on its very first grant (437 ns beyond
+the expected end); the settled rerun preserved the 125 ns strict bound and
+zero loss audit. Both standard directory and exact WEDGE LOAD passed at
+both X16 clocks, using the private calibrated R49 at 2 MHz. No arbitrary
+time stretching or dropped edges.
+
+The first complete fast guest status received 13 actual firmware bytes at
+both 2 and 8 MHz, with exactly 208 firmware SRQ edges. The stock firmware
+negative control at both clocks sent the same accurate host preamble but
+timed out on SR instead of fabricating or accepting slow bytes. The initial
+fast LISTEN test showed the response was mistakenly located in the ATN byte
+receiver. Source fix `9a6e401b` moves the eight-zero-clock acknowledgment
+into the actual data receive path. Complete 160 MHz image built successfully
+and passed:
+
+- Real independent master: fast status, fast OPEN filename sends for "$"
+  and "WEDGE", full root directory (671 bytes / 21 records), all 297 WEDGE
+  bytes, then ordinary IEC fallback. TX=6 and RX=999 fast bytes; actual
+  within-byte SRQ half-periods 3,938..7,588 ns. WEDGE transaction 0.140s
+  virtual / 6.12s wall over the native TCP reference. Not U0 block commands.
+- Actual guest, fast data using standard KERNAL OPEN filename and explicit
+  research VIA shift driver (not a replacement for stock KERNAL LOAD):
+  exact PRG and directory at both clock speeds. Fixed diagnostic RAM capture
+  after completion, no file data injected. 4,752 SRQ edges for 297 PRG bytes;
+  SHA-256 `566099b5d4ebac4ebf480062728f64d6ec7bb00a7fd4f07434ac124528776301`.
+  Directory 10,736 SRQ edges for 671 bytes / 21 records.
+
+Measured actual firmware SRQ payload span, first-to-last edge, corrected image:
+
+| X16 CPU | WEDGE virtual | WEDGE wall | root directory virtual | root directory wall |
+|---|---:|---:|---:|---:|
+| 2 MHz | 43.003 ms | 436.528 ms | 727.315 ms | 7,880.039 ms |
+| 8 MHz | 34.869 ms | 559.274 ms | 709.962 ms | 8,942.428 ms |
+
+These are payload spans only; firmware boot, BASIC diagnostic staging,
+standard OPEN addressing and final close are extra. Not globally real-time.
+The guest initially used an inappropriately short one-T2-underflow readiness
+deadline and truncated directory records; the bounded 512 ms virtual
+readiness timeout now passes at both speeds without relaxing bit/edge timing.
+
+Cold root listing trace exposed a 485.402 ms **virtual** stall before byte
+638 (free-space footer); 19 inter-record gaps >1 ms total 634.328 ms of
+709.958 ms span. Firmware source confirms the footer uses getAvailableSpace,
+whose first call invokes a full LittleFS allocation traversal. The existing
+60-second cache means subsequent listings can avoid the scan. Performance
+candidate `research/x16-fast-serial-warm` /`56e4f2bc` primes real metadata
+before starting IEC and avoids unnecessary allocation traversal for a
+total-capacity-only query. It moves cold work into startup (not a fake free
+space value or proven end-to-end speedup); not built/verified yet. The
+standalone compile attempt lacked the PlatformIO include paths. Idle-only
+candidate with corrected LISTEN: `246995e9`; not yet full built.
+
+An 80 MHz ESP32 build (real supported CPU configuration, not grant scaling)
+has started after the corrected 160 MHz candidate passed. It tests X16
+2/8 separately. The scoped network tests now include real fast serial
+ML:X16DEMO64 guest directory and ordinary PTERM SRQ regression for the
+corrected firmware. True PTERM fast-session support will need a fast-aware
+guest/driver. No success claimed for running tests. Native remains the
+released/default path.
