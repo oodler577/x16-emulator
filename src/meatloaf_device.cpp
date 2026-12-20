@@ -17,6 +17,9 @@
 #include <thread>
 #include <vector>
 #include <curl/curl.h>
+#ifdef _WIN32
+#include <SDL.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -54,6 +57,9 @@ std::thread worker;
 Task active;
 fs::path root;
 std::string base_url, folder, status, ml_resolver;
+#ifdef _WIN32
+std::string portable_ca_bundle;
+#endif
 bool readonly = false, stopping = false, started = false, write_failed = false;
 
 std::string lower(std::string s) {
@@ -190,6 +196,37 @@ size_t receive(char *p,size_t size,size_t nmemb,void *arg) {
 int progress(void *arg,curl_off_t,curl_off_t,curl_off_t,curl_off_t) {
     return static_cast<Job*>(arg)->cancel?1:0;
 }
+// The portable Windows ZIP ships a CA bundle next to the executable.
+// Unlike CLI curl, libcurl cannot be assumed to discover it from the
+// current directory or a build-machine path. Read via UTF-8 filesystem
+// path and pass the certificate bytes directly; do not disable validation.
+void load_portable_ca() {
+#ifdef _WIN32
+    portable_ca_bundle.clear();
+    char *base=SDL_GetBasePath();
+    if (!base) return;
+    auto path=fs::u8path(base)/"curl-ca-bundle.crt";
+    SDL_free(base);
+    std::error_code ec;
+    auto n=fs::file_size(path,ec);
+    if (ec || !n || n>4*1024*1024) return;
+    std::ifstream in(path,std::ios::binary);
+    if (!in) return;
+    portable_ca_bundle.resize(static_cast<size_t>(n));
+    if (!in.read(portable_ca_bundle.data(),static_cast<std::streamsize>(n)))
+        portable_ca_bundle.clear();
+    else fprintf(stderr,"Meatloaf: loaded portable TLS CA bundle\n");
+#endif
+}
+bool set_portable_ca(CURL *h) {
+#ifdef _WIN32
+    if (!portable_ca_bundle.empty()) {
+        curl_blob certs{portable_ca_bundle.data(),portable_ca_bundle.size(),CURL_BLOB_COPY};
+        return curl_easy_setopt(h,CURLOPT_CAINFO_BLOB,&certs)==CURLE_OK;
+    }
+#endif
+    return true;
+}
 // The public Meatloaf endpoint maps a code to a redirect target. Resolve
 // independently of the user's method and headers (especially POST/PUT).
 // No writes or caller-supplied credentials are sent to the short-code service.
@@ -204,6 +241,7 @@ std::string resolve_ml(Job &j) {
     }
     CURL *h=curl_easy_init();
     if(!h) throw std::runtime_error("Cannot create resolver");
+    if(!set_portable_ca(h)) { curl_easy_cleanup(h); throw std::runtime_error("Cannot configure TLS CA bundle"); }
     std::string discard, target;
     curl_easy_setopt(h,CURLOPT_URL,request.c_str());
     curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"http,https");
@@ -225,7 +263,8 @@ std::string resolve_ml(Job &j) {
     curl_easy_getinfo(h,CURLINFO_REDIRECT_URL,&location);
     if(location) target=location;
     curl_easy_cleanup(h);
-    if(rc!=CURLE_OK||status_code<300||status_code>=400||!http_url(target))
+    if(rc!=CURLE_OK) throw std::runtime_error(curl_easy_strerror(rc));
+    if(status_code<300||status_code>=400||!http_url(target))
         throw std::runtime_error("ML short code not found or invalid redirect");
     if(!suffix.empty()&&suffix.front()=='/')
         target=join_remote(target,suffix.substr(1));
@@ -245,6 +284,7 @@ void http_io(Job &j) {
     const std::string target=ml_url(j.name)?resolve_ml(j):j.name;
     CURL *h=curl_easy_init();
     if (!h) throw std::runtime_error("Cannot create HTTP handle");
+    if(!set_portable_ca(h)) { curl_easy_cleanup(h); throw std::runtime_error("Cannot configure TLS CA bundle"); }
     curl_slist *list=nullptr;
     for (auto &s:j.request_headers) {
         curl_slist *next=curl_slist_append(list,s.c_str());
@@ -406,6 +446,7 @@ extern "C" bool meatloaf_backend_start(const char *local,const char *url,bool ro
         ml_resolver=resolver&&*resolver?resolver:"https://api.meatloaf.cc/?";
         if(!http_url(ml_resolver)||ml_resolver.back()!='?') return false;
         if (curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK) return false;
+        load_portable_ca();
         readonly=ro; stopping=false; worker=std::thread(work); started=true; ok(); return true;
     } catch (...) { return false; }
 }
