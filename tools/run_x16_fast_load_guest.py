@@ -54,7 +54,7 @@ def main():
             lines.insert(1,'15 OPEN15,8,15,"CD:ML:X16DEMO64":CLOSE15')
         for off in range(0,len(code),12):
             lines.append(f"{100+off} DATA "+",".join(map(str,code[off:off+12])))
-        bas.write_text("\n".join(lines)+"\nRUN\n",encoding="ascii")
+        bas.write_bytes(("\n".join(lines)+"\nRUN\n").encode("ascii"))
         flash=work/"flash.bin"; prepare(a.image,flash)
         rom=a.rom
         if a.mhz==2:

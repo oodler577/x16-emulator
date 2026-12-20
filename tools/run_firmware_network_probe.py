@@ -97,7 +97,7 @@ def main():
                 command = [sys.executable, str(Path(__file__).with_name("run_x16_fast_load_guest.py")),
                            "--output",str(probe),"--mhz",str(a.mhz),"--operation","directory","--ml-directory"]
                 flags = ("wasm-module","node-addon","image","rom")
-                args = []
+                args = ["--compiled-guest",str(Path(__file__).resolve().parent.parent / "packaging" / "firmware-preview" / f"guest-{a.mhz}-1.bin")]
             else:
                 command = [sys.executable, str(Path(__file__).with_name("run_x16_firmware_probe.py")),
                            "--output", str(probe), "--mhz", str(a.mhz), "--timeout", str(a.timeout)]
