@@ -21,8 +21,14 @@ def main():
     p.add_argument("--mhz",required=True,type=int,choices=(2,8))
     p.add_argument("--operation",required=True,choices=("directory","prg"))
     p.add_argument("--reference",type=Path)
+    p.add_argument("--ml-directory",action="store_true",
+                   help="Mount the pinned live ML:X16DEMO64 directory through the scoped local relay")
     a=p.parse_args()
     if a.operation=="prg" and not a.reference:p.error("PRG requires --reference")
+    if a.ml_directory and (a.operation!="directory" or not os.environ.get("X16_RESEARCH_RELAY_URL")):
+        p.error("Live ML requires directory operation and an explicit scoped relay")
+    if not a.ml_directory and os.environ.get("X16_RESEARCH_RELAY_URL"):
+        p.error("Relay is only permitted for the explicit ML diagnostic")
     a.output.mkdir()
     here=Path(__file__).resolve()
     with tempfile.TemporaryDirectory(prefix="x16-fast-load-") as td:
@@ -37,6 +43,8 @@ def main():
         bas=work/"fast.bas"
         lines=[f"10 FOR I=0 TO {len(code)-1}:READ B:POKE 32768+I,B:NEXT",
                '20 SYS32768:PRINT "FAST-LOAD-";"DONE":END']
+        if a.ml_directory:
+            lines.insert(1,'15 OPEN15,8,15,"CD:ML:X16DEMO64":CLOSE15')
         for off in range(0,len(code),12):
             lines.append(f"{100+off} DATA "+",".join(map(str,code[off:off+12])))
         bas.write_text("\n".join(lines)+"\nRUN\n",encoding="ascii")
@@ -46,7 +54,7 @@ def main():
             rom=work/"calibrated.bin"; retime(a.rom,rom)
         env=dict(os.environ,SDL_VIDEODRIVER="dummy",SDL_AUDIODRIVER="dummy",
                  X16_RESEARCH_BURST="1",X16_RESEARCH_SETTLE="1")
-        env.pop("X16_RESEARCH_RELAY_URL",None)
+        if not a.ml_directory: env.pop("X16_RESEARCH_RELAY_URL",None)
         with (a.output/"guest.log").open("xb") as out,(a.output/"firmware.log").open("xb") as fw:
             subprocess.run(["node",str(here.with_name("wasm_firmware_bridge.mjs")),str(a.wasm_module),str(flash),
                 str(a.output/"bridge.tsv"),str(a.node_addon),str(rom),str(a.mhz),str(bas),"FAST-LOAD-DONE"],
@@ -78,9 +86,19 @@ def main():
             end=data.index(0,offset+4)
             records.append(data[offset+4:end])
             offset=end+1
-        if offset!=len(data)-2 or len(records)<10 or b"WEDGE" not in data.upper() or b"MBYTES FREE." not in data.upper():
+        if offset!=len(data)-2 or len(records)<10:
             raise AssertionError(f"Directory incomplete or unexpected: {records}")
-        print(f"Actual fast guest root directory at {a.mhz} MHz: {length} bytes, {len(records)} records")
+        if a.ml_directory:
+            expected=[b"FM",b"DHUNTER",b"PETINVADERS",b"PETAXIAN",b"TRAINYARD",b"TEHTRIZ",
+                      b"CRAZYPONG",b"X16CLOCK",b"STARFIELD"]
+            names=[r.split(b'"')[1].strip() for r in records[1:] if r.count(b'"')>=2]
+            if names!=expected or b"BLOCKS FREE." not in data.upper():
+                raise AssertionError(f"Unexpected ML names/footer: {names}")
+            print(f"Actual fast guest ML:X16DEMO64 at {a.mhz} MHz: {length} bytes, 9 expected PRG records")
+        else:
+            if b"WEDGE" not in data.upper() or b"MBYTES FREE." not in data.upper():
+                raise AssertionError(f"Unexpected root directory: {records}")
+            print(f"Actual fast guest root directory at {a.mhz} MHz: {length} bytes, {len(records)} records")
     print(f"Verified {len(firmware_srq)} firmware SRQ edges; guest RAM payload capture validated")
 if __name__=="__main__":
     main()

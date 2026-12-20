@@ -23,7 +23,7 @@ from run_x16_firmware_probe import stop
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--relay", type=Path, required=True)
-    p.add_argument("--mode", choices=("ml-directory", "terminal"), required=True)
+    p.add_argument("--mode", choices=("ml-directory","ml-fast-directory","terminal"), required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--timeout", type=int, default=180)
     for name in ("wasm-module", "node-addon", "image", "x16emu", "rom"):
@@ -93,9 +93,16 @@ def main():
             else:
                 raise RuntimeError("Relay readiness check timed out")
             env = dict(os.environ, X16_RESEARCH_RELAY_URL=f"ws://127.0.0.1:{relay_port}/?token={token}")
-            command = [sys.executable, str(Path(__file__).with_name("run_x16_firmware_probe.py")),
-                       "--output", str(probe), "--mhz", str(a.mhz), "--timeout", str(a.timeout)]
-            for flag in ("wasm-module", "node-addon", "image", "x16emu", "rom"):
+            if a.mode == "ml-fast-directory":
+                command = [sys.executable, str(Path(__file__).with_name("run_x16_fast_load_guest.py")),
+                           "--output",str(probe),"--mhz",str(a.mhz),"--operation","directory","--ml-directory"]
+                flags = ("wasm-module","node-addon","image","rom")
+                args = []
+            else:
+                command = [sys.executable, str(Path(__file__).with_name("run_x16_firmware_probe.py")),
+                           "--output", str(probe), "--mhz", str(a.mhz), "--timeout", str(a.timeout)]
+                flags = ("wasm-module", "node-addon", "image", "x16emu", "rom")
+            for flag in flags:
                 command.extend(("--" + flag, str(getattr(a, flag.replace("-", "_")).resolve())))
             child = subprocess.Popen(command + args, env=env, start_new_session=True)
             if child.wait(a.timeout + 15) != 0:
