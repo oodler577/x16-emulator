@@ -36,6 +36,10 @@ def main():
             key = name.lower()
             if key.startswith(('api-ms-win-', 'ext-ms-win-')) or key.removesuffix('.dll') in SYSTEM_DLLS:
                 continue
+            # The Node-API addon imports the real packaged node.exe.
+            if key == "node.exe" and (executable.parent / "node.exe").is_file():
+                manifest.append(f'{path.name} -> node.exe (bundled host)')
+                continue
             if key not in available and key in system_files:
                 manifest.append(f'{path.name} -> {name} (Windows system)')
                 continue

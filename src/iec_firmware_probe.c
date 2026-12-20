@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 #include "iec_bus.h"
 #include "iec_firmware_probe.h"
 #include "serial.h"
@@ -24,6 +26,7 @@ static iec_firmware_exchange_fn callback;
 void iec_firmware_probe_set_callback(iec_firmware_exchange_fn fn) { callback = fn; }
 #endif
 
+#ifndef _WIN32
 static FILE *open_pipe(const char *name, const char *mode) {
     const char *value = getenv(name);
     if (!value || !*value) return NULL;
@@ -34,6 +37,7 @@ static FILE *open_pipe(const char *name, const char *mode) {
     if (fstat((int)fd, &info) || !S_ISFIFO(info.st_mode)) return NULL;
     return fdopen((int)fd, mode);
 }
+#endif
 
 static void fail(void) {
     fputs("Firmware research IEC: controller disconnected or malformed response.\n", stderr);
@@ -41,16 +45,21 @@ static void fail(void) {
 }
 
 bool iec_firmware_probe_attach(void) {
-    // Only supervised dummy-video runs may attach this synchronous endpoint.
+    // The in-process endpoint requires an explicitly registered callback.
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+    if (callback) { iec_enabled = true; return iec_bus_register(IEC_BUS_FIRMWARE_PROBE); }
+#endif
+#ifndef _WIN32
+    // The legacy pipe endpoint remains supervised and headless only.
     const char *driver = getenv("SDL_VIDEODRIVER");
     if (!driver || strcmp(driver, "dummy") != 0) return false;
-#ifdef FIRMWARE_IEC_RESEARCH_NODE
-    if (callback) return iec_bus_register(IEC_BUS_FIRMWARE_PROBE);
-#endif
     request = open_pipe("X16_RESEARCH_IEC_TX_FD", "w");
     response = open_pipe("X16_RESEARCH_IEC_RX_FD", "r");
     if (!request || !response) return false;
     return iec_bus_register(IEC_BUS_FIRMWARE_PROBE);
+#else
+    return false;
+#endif
 }
 
 // Wire levels: bit 2 ATN, bit 1 CLK, bit 0 DATA, 1 = released.
@@ -127,7 +136,7 @@ void iec_firmware_probe_before_read(void) {
 
 void iec_firmware_probe_reset(void) {
     if (active) {
-        fputs("Firmware research IEC: reset after activation is not implemented.\n", stderr);
+        fputs("Firmware research IEC: Guest reset after IEC activation is not supported in this preview; relaunch the firmware session.\n", stderr);
         exit(1);
     }
     last_lines = 7;

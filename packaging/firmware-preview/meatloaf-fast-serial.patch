@@ -1,0 +1,327 @@
+diff --git a/lib/bus/iec/IECBusHandler.cpp b/lib/bus/iec/IECBusHandler.cpp
+index 77618b51..bcbc68b9 100644
+--- a/lib/bus/iec/IECBusHandler.cpp
++++ b/lib/bus/iec/IECBusHandler.cpp
+@@ -252,8 +252,131 @@ bool IECBusHandler::waitPinCLK(bool state, uint16_t timeout)
+ }
+ 
+ 
++#ifdef IEC_X16_FAST_SERIAL
++// GPIO 7 is the unsplit active-low open-collector SRQ clock. Retain the
++// existing GPIO-enable release convention rather than actively driving high.
++void RAMFUNC(IECBusHandler::fastSerialWriteSRQ)(bool released)
++{
++  if (!m_fastAvailable) return;
++  if (released) REG_WRITE(GPIO_ENABLE_W1TC_REG, 1UL << m_pinSRQ);
++  else REG_WRITE(GPIO_ENABLE_W1TS_REG, 1UL << m_pinSRQ);
++}
++
++bool RAMFUNC(IECBusHandler::fastSerialReadSRQ)()
++{
++  return (REG_READ(GPIO_IN_REG) & (1UL << m_pinSRQ)) != 0;
++}
++
++// Called only on a rising SRQ edge. Isolated network notifications cannot
++// select fast mode. Count a burst of eight closely spaced rising edges with
++// ATN, DATA and CLK all released, then consume it at the next ATN.
++void RAMFUNC(IECBusHandler::fastSerialInterrupt)(void *arg)
++{
++  auto *bus = static_cast<IECBusHandler *>(arg);
++  if (!bus->m_enabled || !bus->readPinATN() || !bus->readPinCLK() ||
++      !bus->readPinDATA() || (bus->m_flags & (P_ATN|P_TALKING|P_LISTENING)))
++    {
++      bus->m_fastPreambleEdges = 0;
++      return;
++    }
++  const uint32_t now = esp_cpu_get_cycle_count();
++  const uint32_t elapsed = now - bus->m_fastPreambleCycles;
++  const uint32_t ticks = esp_rom_get_cpu_ticks_per_us();
++  bus->m_fastPreambleCycles = now;
++  if (elapsed < 4*ticks || elapsed > 40*ticks)
++    bus->m_fastPreambleEdges = 0;
++  if (bus->m_fastPreambleEdges < 8)
++    bus->m_fastPreambleEdges++;
++  else
++    bus->m_fastPreambleEdges = 1;
++  if (bus->m_fastPreambleEdges == 8)
++    bus->m_fastPreambleTime = micros();
++}
++
++void IECBusHandler::fastSerialAttach()
++{
++  // Scope this to the exact board validated by this experiment.
++  if (m_pinSRQ != 7 || m_fastAvailable) return;
++  digitalWrite(m_pinSRQ, LOW);
++  // attachATNInterrupt() has already installed the GPIO ISR service.
++  gpio_set_intr_type((gpio_num_t)m_pinSRQ, GPIO_INTR_POSEDGE);
++  if (gpio_isr_handler_add((gpio_num_t)m_pinSRQ, fastSerialInterrupt, this) != ESP_OK)
++    return;
++  gpio_intr_enable((gpio_num_t)m_pinSRQ);
++  m_fastAvailable = true;
++  fastSerialReset();
++}
++
++void IECBusHandler::fastSerialDetach()
++{
++  fastSerialReset();
++  if (m_fastAvailable)
++    {
++      gpio_isr_handler_remove((gpio_num_t)m_pinSRQ);
++      gpio_set_intr_type((gpio_num_t)m_pinSRQ, GPIO_INTR_DISABLE);
++      m_fastAvailable = false;
++    }
++}
++
++void RAMFUNC(IECBusHandler::fastSerialReset)()
++{
++  m_fastActive = m_fastListenAck = false;
++  m_fastPreambleEdges = 0;
++  fastSerialWriteSRQ(true);
++}
++
++// Bounded waits: ATN always cancels a transfer. Both sides sample DATA on
++// each rising SRQ edge; MSB first, conservative 5 us low / 5 us high.
++bool RAMFUNC(IECBusHandler::fastSerialWaitSRQ)(bool high)
++{
++  timer_init(); timer_start();
++  while (fastSerialReadSRQ() != high)
++    if (!readPinATN() || !timer_less_than(1000)) return false;
++  return readPinATN();
++}
++
++bool RAMFUNC(IECBusHandler::fastSerialShiftOut)(uint8_t data)
++{
++  for (uint8_t i=0; i<8; ++i)
++    {
++      fastSerialWriteSRQ(false);
++      writePinDATA((data & 0x80) != 0);
++      if (!waitTimeout(5)) { fastSerialWriteSRQ(true); return false; }
++      fastSerialWriteSRQ(true);
++      if (!waitTimeout(5)) return false;
++      data <<= 1;
++    }
++  return true;
++}
++
++bool RAMFUNC(IECBusHandler::fastSerialShiftIn)(uint8_t &data)
++{
++  data = 0;
++  for (uint8_t i=0; i<8; ++i)
++    {
++      if (!fastSerialWaitSRQ(false) || !fastSerialWaitSRQ(true)) return false;
++      data = (uint8_t)((data << 1) | readPinDATA());
++    }
++  return true;
++}
++#endif
++
+ void IECBusHandler::sendSRQ()
+ {
++#ifdef IEC_X16_FAST_SERIAL
++  if (m_fastAvailable)
++    {
++      // Preserve the existing single-pulse network notification in slow mode.
++      // Never inject a clock into an ongoing fast serial transfer.
++      if (!m_fastActive)
++        {
++          fastSerialWriteSRQ(false);
++          delayMicrosecondsISafe(1);
++          fastSerialWriteSRQ(true);
++        }
++      return;
++    }
++#endif
+ #ifdef IEC_SPLIT_SRQ
+   const uint8_t pinSRQ = m_pinSRQout;
+ #else
+@@ -514,6 +637,9 @@ void IECBusHandler::begin()
+   // if the ATN pin is capable of interrupts then use interrupts to detect 
+   // ATN requests, otherwise we'll poll the ATN pin in function microTask().
+   attachATNInterrupt();
++#ifdef IEC_X16_FAST_SERIAL
++  fastSerialAttach();
++#endif
+ 
+   // call begin() function for all attached devices
+   for(uint8_t i=0; i<m_numDevices; i++)
+@@ -536,6 +662,9 @@ void IECBusHandler::end()
+   // already past the ATN section when end() runs could clobber a sentinel
+   // value via its own unrelated bitwise ops.
+   m_enabled = false;
++#ifdef IEC_X16_FAST_SERIAL
++  fastSerialDetach();
++#endif
+ 
+   // Stop reacting to ATN edges: task() runs continuously on its own FreeRTOS
+   // task (possibly on the other core), so if we changed pins before detaching
+@@ -1051,6 +1180,15 @@ bool RAMFUNC(IECBusHandler::receiveIECByte)(bool canWriteOk)
+ 
+   noInterrupts();
+ 
++#ifdef IEC_X16_FAST_SERIAL
++  if (m_fastActive && m_fastListenAck)
++    {
++      // Device acknowledgement for a fast-capable controller: eight SRQ
++      // clocks with DATA held low, before releasing ready-for-data.
++      m_fastListenAck = false;
++      if (!fastSerialShiftOut(0)) { interrupts(); return false; }
++    }
++#endif
+   // release DATA ("ready-for-data")
+   writePinDATA(HIGH);
+ 
+@@ -1073,6 +1211,13 @@ bool RAMFUNC(IECBusHandler::receiveIECByte)(bool canWriteOk)
+ 
+   // receive data bits
+   uint8_t data = 0;
++#ifdef IEC_X16_FAST_SERIAL
++  if (m_fastActive)
++    {
++      if (!fastSerialShiftIn(data)) { interrupts(); return false; }
++    }
++  else
++#endif
+   for(uint8_t i=0; i<8; i++)
+     {
+       // wait for CLK=1, signaling data is ready
+@@ -1117,6 +1262,9 @@ bool RAMFUNC(IECBusHandler::transmitIECByte)(uint8_t numData)
+   // know whether my interpretation here is correct. However, some 
+   // programs (e.g. "copy 190") lock up if we don't handle this case.
+   bool verifyError = readPinDATA();
++#ifdef IEC_X16_FAST_SERIAL
++  if (m_fastActive) verifyError = false;
++#endif
+ 
+   noInterrupts();
+ 
+@@ -1173,6 +1321,16 @@ bool RAMFUNC(IECBusHandler::transmitIECByte)(uint8_t numData)
+ 
+   m_dbgStage = 4;
+   // transmit the byte
++#ifdef IEC_X16_FAST_SERIAL
++  if (m_fastActive)
++    {
++      noInterrupts();
++      bool ok = fastSerialShiftOut(data);
++      interrupts();
++      if (!ok) return false;
++    }
++  else
++#endif
+   for(uint8_t i=0; i<8; i++)
+     {
+       // signal "data not valid" (CLK=0)
+@@ -1226,6 +1384,15 @@ void RAMFUNC(IECBusHandler::atnRequest)()
+ 
+   JDEBUG1();
+ 
++#ifdef IEC_X16_FAST_SERIAL
++  // The preamble belongs to this attention sequence only. Expire it so an
++  // ordinary subsequent LOAD cannot inadvertently select fast mode.
++  m_fastActive = m_fastAvailable && m_fastPreambleEdges == 8 &&
++                 uint32_t(micros()-m_fastPreambleTime) <= 2000;
++  m_fastPreambleEdges = 0;
++  m_fastListenAck = false;
++  fastSerialWriteSRQ(true);
++#endif
+   // falling edge on ATN detected (bus master addressing all devices)
+   m_atnClkLowSeen = false;
+   m_flags |= P_ATN;
+@@ -1386,6 +1553,9 @@ void RAMFUNC(IECBusHandler::handleATNSequence)()
+ #ifdef IEC_FP_DOLPHIN
+               // see comments in function receiveDolphinByte
+               if( m_secondary==0x61 ) m_bufferCtr = 2*PARALLEL_PREBUFFER_BYTES;
++#endif
++#ifdef IEC_X16_FAST_SERIAL
++              m_fastListenAck = m_fastActive;
+ #endif
+               // set DATA=0 ("I am here")
+               writePinDATA(LOW);
+@@ -1452,6 +1622,9 @@ void RAMFUNC(IECBusHandler::handleATNSequence)()
+ 
+   if( !(m_flags & (P_LISTENING | P_TALKING)) )
+     {
++#ifdef IEC_X16_FAST_SERIAL
++      fastSerialReset();
++#endif
+       // we're neither listening nor talking
+       // => allow the interrupt handler to call atnRequest() again, otherwise on
+       // some platforms a long low-priority interrupt (e.g. WiFi interrupt on ESP32)
+@@ -1756,6 +1929,9 @@ void IECBusHandler::task()
+   else if( (m_flags & P_RESET)!=0 )
+     {
+       // falling edge on RESET pin
++#ifdef IEC_X16_FAST_SERIAL
++      fastSerialReset();
++#endif
+       m_currentDevice = NULL;
+       m_flags = 0;
+ 
+@@ -1770,6 +1946,9 @@ void IECBusHandler::task()
+           // state, including re-arming the ATN interrupt end() tore down
+           m_enabled = true;
+           attachATNInterrupt();
++#ifdef IEC_X16_FAST_SERIAL
++          fastSerialAttach();
++#endif
+         }
+ 
+       // A RESET is what ends bus-exclusive mode. Clear it BEFORE the reset
+@@ -2026,7 +2205,11 @@ void IECBusHandler::task()
+               {
+                 // delay before next transmission ("between bytes time")
+                 m_timeoutStart = micros();
++#ifdef IEC_X16_FAST_SERIAL
++                m_timeoutDuration = m_fastActive ? 20 : 200;
++#else
+                 m_timeoutDuration = 200;
++#endif
+               }
+             else
+               {
+diff --git a/lib/bus/iec/IECBusHandler.h b/lib/bus/iec/IECBusHandler.h
+index 120c82af..dfabcef3 100644
+--- a/lib/bus/iec/IECBusHandler.h
++++ b/lib/bus/iec/IECBusHandler.h
+@@ -216,6 +216,23 @@ class IECBusHandler
+   bool waitPinCLK(bool state, uint16_t timeout = 1000);
+   void waitPinATN(bool state);
+   void attachATNInterrupt();
++#ifdef IEC_X16_FAST_SERIAL
++  volatile uint8_t m_fastPreambleEdges = 0;
++  volatile uint32_t m_fastPreambleCycles = 0;
++  volatile uint32_t m_fastPreambleTime = 0;
++  bool m_fastAvailable = false;
++  bool m_fastActive = false;
++  bool m_fastListenAck = false;
++  void fastSerialAttach();
++  void fastSerialDetach();
++  void fastSerialReset();
++  static void fastSerialInterrupt(void *);
++  bool fastSerialReadSRQ();
++  void fastSerialWriteSRQ(bool released);
++  bool fastSerialWaitSRQ(bool high);
++  bool fastSerialShiftOut(uint8_t data);
++  bool fastSerialShiftIn(uint8_t &data);
++#endif
+   void atnRequest();
+   bool receiveIECByteATN(uint8_t &data, uint8_t bytenum);
+   bool receiveIECByte(bool canWriteOk);
+diff --git a/lib/bus/iec/IECConfig.h b/lib/bus/iec/IECConfig.h
+index d63058d1..0edf74c3 100644
+--- a/lib/bus/iec/IECConfig.h
++++ b/lib/bus/iec/IECConfig.h
+@@ -20,6 +20,13 @@
+ #define IECCONFIG_H
+ #include "../../include/pinmap.h"
+ 
++// Research branch only: the LOLIN S3 Pro's unsplit open-collector GPIO
++// wiring is the initial target. Standard IEC remains the default on wire;
++// only a valid eight-clock controller capability preamble selects fast IEC.
++#if defined(ESP_PLATFORM) && defined(PINMAP_LOLIN_S3_PRO) && !defined(IEC_SPLIT_LINES) && !defined(IEC_SPLIT_SRQ) && !defined(IEC_DISABLE_X16_FAST_SERIAL)
++#define IEC_X16_FAST_SERIAL
++#endif
++
+ // un-comment this if you are using open-collector drivers for the CLK/DATA
+ // lines (e.g. a 7406 or 7407). If so, the IECBusHandler constructor requires
+ // two extra pins for the CLK/DATA output signals

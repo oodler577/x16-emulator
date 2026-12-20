@@ -1434,11 +1434,15 @@ video_update()
 				// Capture ALT+F4 key sequence to exit emulator if it is not handled by SDL
 				if (event.key.keysym.sym == SDLK_F4) {
 					printf("Shutdown requested by ALT+F4\n");
+#ifdef FIRMWARE_IEC_RESEARCH_NODE
+                    return false; // Let the Node supervisor audit/close both VMs.
+#else
 					main_shutdown();
 #ifdef __EMSCRIPTEN__
 					emscripten_force_exit(0);
 #endif
 					exit(0);
+#endif
 				}
 			}
 			if (!consumed) {

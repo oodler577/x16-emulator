@@ -1354,7 +1354,7 @@ main(int argc, char **argv)
             iec_trace || nvram_path ||
             serialcard_requested || calypso_requested || (MHZ != 2 && MHZ != 8) ||
             !iec_firmware_probe_attach()) {
-            fputs("Firmware research IEC requires supervised dummy video, -nohostfs, 2/8 MHz, and no other devices.\n", stderr);
+            fputs("Firmware IEC requires supervised runtime, -nohostfs, 2/8 MHz, and no conflicting devices.\n", stderr);
             return 1;
         }
     }
@@ -1505,6 +1505,9 @@ main(int argc, char **argv)
 #endif
 #ifdef SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME
 		SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, "Emulating modern retro awesomeness");
+#endif
+		#ifdef FIRMWARE_IEC_RESEARCH_NODE
+        SDL_SetMainReady();
 #endif
 		int e = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO | SDL_INIT_TIMER);
 		if (e < 0) {

@@ -9,6 +9,10 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 
 const [modulePath, flashPath, tracePath, addonPath, romPath, mhz, scriptPath, marker] = process.argv.slice(2);
+const interactive = process.env.X16_FIRMWARE_INTERACTIVE === "1";
+const interactiveArgs = interactive ? JSON.parse(process.env.X16_FIRMWARE_ARGS || "[]") : [];
+if (interactive && (!Array.isArray(interactiveArgs) || interactiveArgs.some(a=>typeof a !== "string")))
+    throw new Error("Invalid interactive X16 arguments");
 if (!modulePath || !flashPath || !tracePath) throw new Error("Expected WASM JS module, flash, trace");
 console.log = (...args) => console.error(...args); // stdout is the reply pipe
 const wasm = await import(pathToFileURL(modulePath));
@@ -94,7 +98,7 @@ const trace = fs.openSync(tracePath, "wx");
 let traceBuffer = "virtual_ns\tendpoint\tline\tlevel\n";
 let auditing = false;
 function event(time, endpoint, pin, high) {
-    if (auditing) return;
+    if (auditing || interactive) return;
     traceBuffer += `${time}\t${endpoint}\t${pin}\t${high}\n`;
     if (traceBuffer.length > 65536) flushTrace();
 }
@@ -178,7 +182,7 @@ send(m(4,[...i(1,1),...m(2,Buffer.from(peer)),...m(3,m(1,[...i(1,mask),...i(2,ma
 emu.cosim_service(); drain();
 if (!registered || waitingStamp === undefined) throw new Error("No co-simulation time claim registration");
 origin = waitingStamp;
-if (relay || process.env.X16_RESEARCH_SETTLE === "1") {
+if (interactive || relay || process.env.X16_RESEARCH_SETTLE === "1") {
     // Boot may stop on an asynchronous Wi-Fi scheduling boundary. Settle the
     // clock claim while the X16 is not connected, then establish the epoch
     // from the confirmed suspended firmware clock.
@@ -254,7 +258,7 @@ function exchange(ns, next) {
     const inputs = ((pins>>clk)&1)*2+((pins>>data)&1)+4*srqTransitions+(burstMode ? 64*srqPacked : 0);
     srqTransitions = 0; srqPacked = 0;
     ++count;
-    if (count % 10000 === 0) {
+    if (!interactive && count % 10000 === 0) {
         flushTrace();
         console.error(`${count} exchanges; ${(elapsed/1e9).toFixed(6)}s virtual; ${edges} edges; ${((performance.now()-start)/1000).toFixed(1)}s wall; late=${late} max_late=${maxLate} dropped=${dropped} broadcasts_dropped=${broadcastDropped}`);
     }
@@ -266,15 +270,17 @@ let pending = "";
 let cleanEnd = false;
 try {
     if (addonPath) {
-        if (!romPath || !mhz || !scriptPath || !marker) throw new Error("Missing in-process X16 arguments");
+        if (!romPath || !mhz || (!interactive && (!scriptPath || !marker))) throw new Error("Missing in-process X16 arguments");
         const addon = createRequire(import.meta.url)(addonPath);
-        const fixture = marker === "PTERM-WELCOME" ? fs.readFileSync(process.env.X16_RESEARCH_PTERM_PRG) : Buffer.alloc(0);
+        const fixture = !interactive && marker === "PTERM-WELCOME" ? fs.readFileSync(process.env.X16_RESEARCH_PTERM_PRG) : Buffer.alloc(0);
         if (fixture.length && createHash('sha256').update(fixture).digest('hex') !==
             "326d9d062e795a6a03f462cc6dbcd82bc0e9713acd8fa71c57c1f3cc1893816c")
             throw new Error("Diagnostic PTERM fixture hash differs");
         addon.start(["x16emu", "-rom", romPath, "-mhz", mhz, "-nohostfs",
-                     "-research-firmware-iec", ...(srqMode ? ["-iec-srq"] : []), ...(burstMode ? ["-research-iec-burst"] : []), "-warp", "-echo", "raw",
-                     "-sound", "none", "-bas", scriptPath], exchange, marker, marker === "PTERM-WELCOME", fixture);
+                     "-research-firmware-iec", ...(srqMode ? ["-iec-srq"] : []), ...(burstMode ? ["-research-iec-burst"] : []),
+                     ...(interactive ? interactiveArgs : ["-warp", "-echo", "raw", "-sound", "none", "-bas", scriptPath])],
+                    exchange, interactive ? "" : marker, !interactive && marker === "PTERM-WELCOME", fixture);
+        if (interactive) console.error("FIRMWARE-SESSION-READY: X16 window open; firmware IEC device 8 / network device 16");
         // Yield at bounded instruction-cycle intervals so the optional
         // local relay can service asynchronous network I/O between slices.
         while (addon.slice(16384)) await new Promise(resolve => setImmediate(resolve));
@@ -324,4 +330,4 @@ try {
         emu.free();
     }
 }
-if (relay) process.exit(process.exitCode ?? 0);
+if (relay && !interactive) process.exit(process.exitCode ?? 0);

@@ -12,7 +12,7 @@
 
 static napi_env runtime;
 static napi_ref exchange_ref;
-static bool started, closed, complete, marker_only;
+static bool started, closed, complete, marker_only, interactive;
 static char marker[128];
 static size_t marker_pos, ready_pos;
 static char **saved_args;
@@ -49,6 +49,7 @@ static bool direct_exchange(uint64_t ns, unsigned outputs, unsigned *inputs) {
 }
 
 bool iec_firmware_node_echo(uint8_t c) {
+    if (interactive) return false;
     // Install the pinned diagnostic PRG once BASIC initialization is complete.
     // This deliberately bypasses only its LOAD, not any of its network calls.
     if (fixture) {
@@ -99,9 +100,11 @@ static napi_value start(napi_env env, napi_callback_info info) {
         napi_is_array(env, a[0], &arr) != napi_ok || !arr ||
         napi_get_array_length(env, a[0], &count) != napi_ok || !count || count > 64 ||
         napi_typeof(env, a[1], &type) != napi_ok || type != napi_function ||
-        napi_get_value_string_utf8(env, a[2], NULL, 0, &len) != napi_ok || len == 0 || len >= sizeof marker ||
+        napi_get_value_string_utf8(env, a[2], NULL, 0, &len) != napi_ok || len >= sizeof marker ||
         napi_get_value_string_utf8(env, a[2], marker, sizeof marker, NULL) != napi_ok)
-        return problem(env, "Expected argv, exchange callback, completion marker");
+        return problem(env, "Expected argv, exchange callback, marker (empty for interactive)");
+    interactive = len == 0;
+    if (interactive && (marker_only || fixture_len)) return problem(env, "Interactive session cannot use a diagnostic fixture");
     if (fixture_len) {
         const uint8_t *data = fixture_data;
         if (!marker_only || fixture_len > 8192 || fixture_len < 16 || data[0] != 1 || data[1] != 8)

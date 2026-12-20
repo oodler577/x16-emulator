@@ -21,6 +21,7 @@ def main():
     p.add_argument("--mhz",required=True,type=int,choices=(2,8))
     p.add_argument("--operation",required=True,choices=("directory","prg"))
     p.add_argument("--reference",type=Path)
+    p.add_argument("--compiled-guest",type=Path,help="CI fixture compiled from tests/iec_fast_load_guest.s")
     p.add_argument("--ml-directory",action="store_true",
                    help="Mount the pinned live ML:X16DEMO64 directory through the scoped local relay")
     a=p.parse_args()
@@ -35,10 +36,16 @@ def main():
         work=Path(td)
         obj=work/"fast.o"; binary=work/"fast.bin"
         kind=1 if a.operation=="directory" else 2
-        subprocess.run(["ca65","-D",f"MHZ={a.mhz}","-D",f"FILE_KIND={kind}",
-            str(here.parent.parent/"tests/iec_fast_load_guest.s"),"-o",str(obj)],check=True)
-        subprocess.run(["ld65","-t","none","-S","0x8000","-o",str(binary),str(obj)],check=True)
-        code=binary.read_bytes()
+        if a.compiled_guest:
+            code=a.compiled_guest.read_bytes()
+            pinned=here.parent.parent/"packaging/firmware-preview"/f"guest-{a.mhz}-{kind}.bin"
+            if code!=pinned.read_bytes():
+                raise ValueError("Compiled fixture differs from checked-in assembly build")
+        else:
+            subprocess.run(["ca65","-D",f"MHZ={a.mhz}","-D",f"FILE_KIND={kind}",
+                str(here.parent.parent/"tests/iec_fast_load_guest.s"),"-o",str(obj)],check=True)
+            subprocess.run(["ld65","-t","none","-S","0x8000","-o",str(binary),str(obj)],check=True)
+            code=binary.read_bytes()
         if len(code)>0x3f0: raise ValueError("Guest overlaps result area")
         bas=work/"fast.bas"
         lines=[f"10 FOR I=0 TO {len(code)-1}:READ B:POKE 32768+I,B:NEXT",
