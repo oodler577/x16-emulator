@@ -46,6 +46,11 @@ entry:
     sta RESULT
     rts
 open_ok:
+    ; The firmware only accepts the preamble within 2 ms before ATN.
+    ; R49 TALK delays about 1 ms before asserting ATN. Mask guest IRQs
+    ; across the preamble and that delay so an IRQ cannot consume the
+    ; remaining negotiation window (observed intermittent Windows fail).
+    sei
     lda ACR
     sta SAVED
     lda IER
@@ -180,6 +185,7 @@ fail_early:
     sta RESULT
     lda SAVED
     sta ACR
+    cli
 restore:
     lda #1
     jsr CLOSE

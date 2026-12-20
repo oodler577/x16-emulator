@@ -75,6 +75,12 @@ def main():
     if (len(host_srq)!=16 or [int(x[3]) for x in host_srq]!=[0,1]*8 or
         any(int(b[0])-int(a[0])!=5000 for a,b in zip(host_srq,host_srq[1:]))):
         raise AssertionError("Incorrect guest preamble")
+    preamble_end=int(host_srq[-1][0])
+    atn=next((int(x.split("\t")[0]) for x in lines if "\thost\t4\t0" in x
+              and int(x.split("\t")[0])>preamble_end),None)
+    if atn is None or not 0<atn-preamble_end<=2_000_000:
+        raise AssertionError(f"Guest exceeded 2 ms fast preamble-to-ATN window: {atn}, {preamble_end}")
+    print(f"Fast preamble to ATN: {(atn-preamble_end)/1000:.1f} us")
     firmware_srq=[x.split("\t") for x in lines if "\tfirmware\t7\t" in x]
     if (len(firmware_srq)!=16*length or
         [int(x[3]) for x in firmware_srq]!=[0,1]*8*length):
