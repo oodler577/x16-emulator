@@ -43,7 +43,7 @@ def main():
         rom=a.rom
         if a.mhz==2:
             rom=work/"calibrated.bin"; retime(a.rom,rom)
-        env=dict(os.environ,SDL_VIDEODRIVER="dummy",SDL_AUDIODRIVER="dummy",X16_RESEARCH_BURST="1")
+        env=dict(os.environ,SDL_VIDEODRIVER="dummy",SDL_AUDIODRIVER="dummy",X16_RESEARCH_BURST="1",X16_RESEARCH_SETTLE="1")
         env.pop("X16_RESEARCH_RELAY_URL",None)
         with (a.output/"guest.log").open("xb") as out,(a.output/"firmware.log").open("xb") as fw:
             subprocess.run(["node",str(here.with_name("wasm_firmware_bridge.mjs")),str(a.wasm_module),str(flash),

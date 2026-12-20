@@ -169,7 +169,7 @@ send(m(4,[...i(1,1),...m(2,Buffer.from(peer)),...m(3,m(1,[...i(1,mask),...i(2,ma
 emu.cosim_service(); drain();
 if (!registered || waitingStamp === undefined) throw new Error("No co-simulation time claim registration");
 origin = waitingStamp;
-if (relay) {
+if (relay || process.env.X16_RESEARCH_SETTLE === "1") {
     // Boot may stop on an asynchronous Wi-Fi scheduling boundary. Settle the
     // clock claim while the X16 is not connected, then establish the epoch
     // from the confirmed suspended firmware clock.
@@ -183,7 +183,7 @@ if (relay) {
     emu.cosim_service(); drain();
     if (waitingStamp === undefined || Math.abs(waitingStamp-before-1000000) > 2000)
         throw new Error("Unable to settle network firmware time claim");
-    console.error(`Network time claim settled: ${waitingStamp-before} ns`);
+    console.error(`Pre-guest time claim settled: ${waitingStamp-before} ns`);
     origin = waitingStamp; edges = 0;
     auditing = false;
 }
