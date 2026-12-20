@@ -4,6 +4,7 @@
 // anonymous pipes or the optional research-only in-process addon.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 
@@ -277,6 +278,10 @@ try {
         // Yield at bounded instruction-cycle intervals so the optional
         // local relay can service asynchronous network I/O between slices.
         while (addon.slice(16384)) await new Promise(resolve => setImmediate(resolve));
+        if (marker === "FAST-LOAD-DONE") {
+            if (!burstMode) throw new Error("Fast LOAD capture requires burst mode");
+            fs.writeFileSync(join(dirname(tracePath),"fast-payload.bin"),addon.captureFastLoad(),{flag:"wx"});
+        }
         if (addon.close() !== 0) throw new Error("X16 close failed");
         cleanEnd = true;
     } else for (;;) {

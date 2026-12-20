@@ -157,11 +157,31 @@ static napi_value finish(napi_env env, napi_callback_info info) {
     napi_create_int32(env, rc, &result);
     return result;
 }
+// Fixed diagnostic output region, accessible only after this exact fixture
+// completion marker. Read actual received bytes in guest unbanked RAM.
+static napi_value fast_load_capture(napi_env env, napi_callback_info info) {
+    (void)info;
+    if (!started || closed || !complete || strcmp(marker,"FAST-LOAD-DONE"))
+        return problem(env, "Fast LOAD diagnostic has not completed");
+    unsigned len = debug_read6502(0x83f1,0,-1) |
+                   ((unsigned)debug_read6502(0x83f2,0,-1) << 8);
+    if (len > 4096) return problem(env, "Fast LOAD diagnostic length overflow");
+    napi_value result;
+    uint8_t *data;
+    if (napi_create_buffer(env,len+3,(void **)&data,&result) != napi_ok)
+        return problem(env,"Fast LOAD capture allocation failed");
+    data[0] = debug_read6502(0x83f0,0,-1);
+    data[1] = len & 255; data[2] = len >> 8;
+    for (unsigned i=0;i<len;++i) data[3+i] = debug_read6502(0x6000+i,0,-1);
+    return result;
+}
+
 NAPI_MODULE_INIT() {
     napi_property_descriptor properties[] = {
         {"start", NULL, start, NULL, NULL, NULL, napi_default, NULL},
         {"slice", NULL, slice, NULL, NULL, NULL, napi_default, NULL},
         {"close", NULL, finish, NULL, NULL, NULL, napi_default, NULL},
+        {"captureFastLoad", NULL, fast_load_capture, NULL, NULL, NULL, napi_default, NULL},
     };
     if (napi_define_properties(env, exports, sizeof properties/sizeof properties[0], properties) != napi_ok)
         return problem(env, "Cannot register research module");
