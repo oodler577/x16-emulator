@@ -193,6 +193,11 @@ const startCycles = emu.cycles();
 console.error(`WASM-READY frequency=${freq} MHz origin=${origin} boot=${((performance.now()-started)/1000).toFixed(2)}s`);
 const start = performance.now();
 
+// Sparse optional wall-time profiling; it does not change virtual time,
+// the protocol, or success criteria. Report samples separately from totals.
+const profiling = process.env.X16_RESEARCH_PROFILE === "1";
+let grantCount=0, sampleCount=0, sampledNs=0;
+const sampleTimes={grant:0,run:0,drain:0};
 const grantFrames = new Map();
 function grant(ns) {
     let packet = grantFrames.get(ns);
@@ -205,16 +210,21 @@ function grant(ns) {
 function advance(ns) {
     const cycles = ns*freq/1000;
     if (!Number.isSafeInteger(cycles)) throw new Error("Fractional ESP clock request");
+    const sampled = profiling && (++grantCount % 1024 === 0);
+    let t0=sampled ? performance.now() : 0, t1;
     waitingStamp = undefined;
     grant(ns);
     emu.cosim_service();
+    if (sampled) { t1=performance.now(); sampleTimes.grant+=t1-t0; t0=t1; }
     // TimeClaim, not this upper bound, determines the stop. Allow a few
     // ESP cycles for the system-timer quantization, then validate TimeWaiting.
     const s = emu.run_until(cycles+64);
+    if (sampled) { t1=performance.now(); sampleTimes.run+=t1-t0; t0=t1; }
     if (s) process.stderr.write(s);
     if (emu.cycles_per_us() !== freq) throw new Error("Firmware changed clock");
     elapsed += ns;
     emu.cosim_service(); drain();
+    if (sampled) { sampleTimes.drain+=performance.now()-t0; sampleCount++; sampledNs+=ns; }
     if (waitingStamp === undefined || Math.abs(waitingStamp-origin-elapsed)>125)
         throw new Error(`Unexpected time grant end ${waitingStamp}, expected ${origin+elapsed}`);
 }
@@ -279,6 +289,7 @@ try {
 } finally {
     flushTrace();
     console.error(`WASM bridge: ${count} exchanges, ${edges} edges, SRQ=${srqTotal}, ${(elapsed/1e9).toFixed(6)}s virtual, ${((performance.now()-start)/1000).toFixed(2)}s wall; late=${late} max_late=${maxLate} dropped=${dropped} broadcasts_dropped=${broadcastDropped}; cycles=${emu.cycles()-startCycles}`);
+    if (profiling) console.error("Grant profile (every 1024th grant; ms wall): "+JSON.stringify({grantCount,sampleCount,sampledNs,...sampleTimes}));
     // ClockSync counters are periodic. Process one more isolated heartbeat
     // after the guest has disconnected to audit the last sub-ms interval.
     // Do not include this final heartbeat in guest-transfer measurements.
