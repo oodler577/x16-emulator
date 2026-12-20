@@ -96,7 +96,10 @@ def make_script(a, work):
     if a.terminal_fixture:
         commands = f"SYS2061\nTCP://192.168.4.1:{a.terminal_fixture}\n"
         finished = b"PTERM-WELCOME"
-    script.write_text(commands, encoding="ascii")
+    # The emulator consumes keystrokes, not text lines. CRLF feeds PTERM
+    # an extra Return after SYS and causes an empty connect address. Force
+    # the same LF-only guest input on Windows as on Unix.
+    script.write_bytes(commands.encode("ascii"))
     return script, finished
 
 
