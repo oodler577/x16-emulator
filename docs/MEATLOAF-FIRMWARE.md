@@ -482,3 +482,93 @@ research is headless, single-use, Linux-only: no continuous reset,
 persistent flash/SD, Windows or launcher release. The launcher must
 keep native Meatloaf as the working default and firmware/burst choices
 unavailable until those gates and interactive performance are met.
+
+## Dec 19 follow-on: firmware execution and bidirectional SRQ/DATA
+
+**DC-only research; no released backend changes.** Original firmware source
+pinned at `985e6f4545fc98289f36b081fef7cc0890d374c8`. Native emulator remains
+`43272e2`; file, HTTP/comma URL, ML short code, read-only, TCP/Telnet/UDP,
+and PTERM tests all pass at 2 and 8 MHz. Feature-disabled research build
+also compiles.
+
+Actual vendor ESP interpreter long-grant benchmark (no X16 or host polling)
+was 3.67x real-time duration at 1 ms grants and 4.11x at 10 ms. There is a
+fundamental interpreter cost before the IEC host overhead. A strict
+TimeWaiting exact-shape decoder and an optional sparse profiler were added;
+the complete root listing still passed with unchanged virtual durations and
+16,138 edges at both MHz settings. The wall measurement was under concurrent
+compilation, so **do not claim a speedup**. Filtered directory at 8 MHz
+under load: 1.156444 s virtual, 14.00 s at bridge, 23.15 s including boot.
+The sampled grant stages accounted for 1.562 ms grant/service, 5.382 ms
+run_until, and 1.201 ms drain across 586 sampled grants (not full-run
+percentages). Final heartbeat had zero timing losses.
+
+The firmware was rebuilt locally with PlatformIO / ESP-IDF 5.5.3 for LOLIN
+S3 Pro. Build succeeded from pinned source, 4,424,992 app bytes. Combined
+with official factory storage and update partition after verifying exact
+partition table geometry. The resulting 16 MiB image passed the actual R49
+DOS-status guest at 8 MHz (0.323330 s virtual, 4.71 s bridge) and with the
+private calibrated 2 MHz ROM (0.609547 s virtual, 5.89 s bridge); zero late
+or dropped events. This baseline is not the burst-modified firmware.
+
+`-research-iec-burst` is Node research-only, requires `-iec-srq`, and
+explicitly models CB1 bidirectional SRQ clock and CB2 open-collector DATA
+on the virtual adapter. It does not claim physical X16 CB2 wiring. ACR
+mode 3 external rising-edge shift-input and mode 5 T2-clocked shift-output
+transfer MSB first, stop after eight bits, and set SR IFR. Host shift cycles
+advance one PHI2 cycle at a time; firmware edges carry the DATA sample
+**at each edge**, not just a pulse count/final pin level. Mode 0 notification
+is unchanged. All 256 bytes in both directions at 2 and 8 MHz pass the
+actual C bus/VIA test, including IRQ, abort, ninth-edge rejection and
+open-drain resolution. An R49 BASIC guest against a synthetic electrical
+fixture passed 0xA5 TX, 0x69 RX with precise 5-us half-period at both speeds.
+These tests are not actual firmware negotiation or hardware verification.
+
+The new firmware candidate (`research/x16-fast-serial-candidate`,
+`0b4e31c6`) introduces preamble detection, listener response, and MSB-first
+GPIO SRQ/DATA shift routines into the actual IECBusHandler. It retains
+ordinary IEC addressing and EOI/ACK and only attempts fast mode after a
+capability preamble; it targets **only the unsplit LOLIN S3 Pro wiring**.
+Its IECBusHandler compiled as an ESP32-S3 object, including all fastSerial
+symbols. It is a candidate, not C128 compatibility proof or U0 block
+command support. Complete image build and direct master and R49 fast
+status guest tests are staged; positive results require genuine eight
+firmware SRQ clocks per byte and exact payload. The fast guest against
+unmodified firmware emitted a real 5-us preamble and reported shift
+timeout with zero data rather than passing on standard IEC.
+
+A separate candidate (`research/x16-fast-serial-idle`, `c3465d1b`) stops
+busy polling only on a fully idle bus, wakes on ATN/RESET ISR notification,
+and resumes ordinary device service within one RTOS tick. Its two modified
+ESP32-S3 translation units compile. It is **not** included in the first
+candidate image and is not considered proven faster. Performance must be
+measured with the same workload and without parallel builds. A separate
+80 MHz *ESP32* CPU config experiment (not altered wall time or X16 cycles)
+is gated by the 160 MHz candidate standard compatibility tests, both X16
+2/8 MHz. If interpreter execution still dominates, investigate native
+accelerated execution with a GPIO/TimeClaim contract rather than dropping
+edges/grants.
+
+Tests:
+- `tests/iec_burst_via_test.c`: link actual `src/via.c` and `src/iec_bus.c`
+  with `-DFIRMWARE_IEC_RESEARCH -DFIRMWARE_IEC_RESEARCH_NODE`.
+- `tests/test_iec_burst_guest.mjs`: research addon, pinned R49 ROM, 2 or 8;
+  dummy SDL video/audio. Electrical fixture only.
+- `tools/probe_meatloaf_fast_serial.py`: actual firmware on native esp-emu;
+  preamble, fast filename write, ACK, full directory, exact WEDGE, then
+  standard IEC fallback. No fabricated payloads.
+- `tools/run_x16_fast_guest.py`: actual X16 assembly status reading via SR
+  with pinned ROM and WASM addon. Negative control expects fast shift
+  timeout on the original firmware, candidate expects full status and
+  exact firmware SRQ edges. Neither is transparent KERNAL burst LOAD yet.
+- `tools/assemble_meatloaf_candidate.py`: independent image generation
+  checks partition geometry before replacing the local app and bootloader.
+
+No release/merge/push to stable. No launcher UI activation. Ordinary SRQ
+notification and genuine shift clock are distinct. Future launcher UX
+must retain native profiles, show explicit separate backend and capability
+status, gate fast serial by real firmware support, and report unsupported
+settings clearly. Verify full candidate directory/PRG loads at both clocks,
+then ML: and PTERM with genuine fast serial; test sustained terminal
+bidirectionality and resets. The private 2 MHz R49 calibration is
+diagnostic only; production clock selection requires a supported solution.
