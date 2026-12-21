@@ -1,6 +1,6 @@
-R49 Serial/Network Overlay 0.6.0-preview.3 for Windows x64 and Linux x86-64.
+R49 Serial/Network Overlay 0.6.0 for Windows x64 and Linux x86-64.
 
-- Experimental preview; the stable release remains 0.5.0.
+- Stable native compatibility overlay; actual ESP32 firmware emulation is a separate experimental runtime in X16 For All Time.
 - Retains overlay 0.5.0, including Andrew Gillham's multi-connection modem
   updates, optional hexadecimal -serialcard base address, port B, and Calypso.
 - New experimental standard IEC bus with independent open-collector endpoints.
@@ -21,7 +21,7 @@ R49 Serial/Network Overlay 0.6.0-preview.3 for Windows x64 and Linux x86-64.
   an X16-native terminal using IRQ notification and fallback polling.
 - Original firmware S3 Pro boot and IEC ATN acknowledgment verified in
   a standalone Linux probe. Integrated runtime firmware and 1571 burst
-  transfers are not implemented in this preview.
+  transfers are not implemented in this native overlay.
 - Native binary LOAD/SAVE and HTTP POST/PUT passed real R49 guest tests at
   2 and 8 MHz on Linux and Windows. Coexisting 1541 and Meatloaf passed
   Linux tests at both clocks with serialcard and Calypso enabled.
@@ -40,4 +40,4 @@ Physical Meatloaf firmware and alternate ROM combinations remain unverified.
 CI gates publication on Windows and Linux UART, modem, TCP, Calypso,
 Meatloaf/IEC and Gopher tests, plus the pinned Gillham guest matrix.
 
-[Changes since 0.5.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.5.0...serial-network-v0.6.0-preview.3)
+[Changes since 0.5.0](https://github.com/oodler577/x16-emulator/compare/serial-network-v0.5.0...serial-network-v0.6.0)
